@@ -1,11 +1,12 @@
+import { SENTINEL_PARTICLE_CAPACITY, SENTINEL_POINT_SCALE, sentinelParticleCount } from "../../shared/sentinel-scale.mjs";
 import { sentinelVisualState, sentinelOrbitalColor, sentinelOrbitalTreatment } from './cockpitSentinelState.js';
 import { createOrbitExpansion } from './cockpitOrbitExpansion.js';
 const TAU = Math.PI * 2;
-const COUNT = 5000;
-const CORE = 1200;
 const COLORS = [['0,132,155', '174,119,40'], ['166,109,32', '185,140,60']];
 
-export function createCockpitCore(canvas, report = () => {}, particleRendererFactory = null) {
+export function createCockpitCore(canvas, report = () => {}, particleRendererFactory = null, { scalable = false } = {}) {
+  const COUNT = scalable ? SENTINEL_PARTICLE_CAPACITY : 5000;
+  const CORE = scalable ? Math.round(COUNT * .24) : 1200;
   const ctx = canvas.getContext('2d');
   const trail = document.createElement('canvas');
   const ink = trail.getContext('2d');
@@ -31,6 +32,7 @@ export function createCockpitCore(canvas, report = () => {}, particleRendererFac
   }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let w = 1, h = 1, dpr = 1, timer = 0, raf = 0, last = 0, t = 0, elapsed = 0, frames = 0, cost = 0;
+  let targetDensity = scalable ? 5000 / COUNT : 1, density = targetDensity;
   let dead = false, visible = true, pulseAt = -100, orbitBoost = 0;
   let gpu = null, gpuAttempted = false, backend = null;
   let expansion = null, lastWaking = false;
@@ -98,6 +100,11 @@ export function createCockpitCore(canvas, report = () => {}, particleRendererFac
     for (const c of [canvas, trail]) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ink.setTransform(dpr, 0, 0, dpr, 0, 0);
     gpu?.resize(w, h, dpr);
+    if (scalable) {
+      targetDensity = sentinelParticleCount(w / 250 * 100) / COUNT;
+      if (drawCount === 0) density = targetDensity;
+      report({ particleCount: Math.round(targetDensity * COUNT), pointScale: SENTINEL_POINT_SCALE });
+    }
     draw(options.paused ? 0 : 1 / 30); schedule();
   }
   function draw(dt) {
@@ -177,7 +184,15 @@ export function createCockpitCore(canvas, report = () => {}, particleRendererFac
     }
     const expand = options.palette === 'blue' && options.orbitExpansion && !reduced.matches;
     if (expand && !expansion) expansion = createOrbitExpansion(COUNT, CORE);
+    if (scalable) particleOpacity.fill(1);
     expansion?.update(t, expand, screenX, screenY, particleOpacity, w, h, R, depth);
+    if (scalable) {
+      density += (targetDensity - density) * (options.paused || reduced.matches ? 1 : 1 - Math.exp(-Math.max(dt, .016) * 10));
+      const visibility = i => Math.max(0, Math.min(1, (density - (i * .61803398875 % 1)) / .018));
+      for (let i = 0; i < COUNT; i++) particleOpacity[i] *= visibility(i);
+      const supplement = expansion?.supplement;
+      for (let i = 0; i < (supplement?.count ?? 0); i++) supplement.opacity[i] *= visibility(supplement.source[i]);
+    }
     if (!!expansion?.waking !== lastWaking) { lastWaking=!!expansion?.waking; report({waking:lastWaking}); }
     // Sampled local constellation graph: bounded candidates, refreshed at ~10 Hz.
     if (drawCount++ % 3 === 0) {
@@ -214,7 +229,7 @@ export function createCockpitCore(canvas, report = () => {}, particleRendererFac
     let particles = null;
     const orbitalTreatment = sentinelOrbitalTreatment(options.stateColors ? options.activity : 'idle');
     if (options.palette === 'blue' && options.material === 'gpu' && gpu) {
-      try { particles = gpu.render(screenX, screenY, depth, t, particleOpacity, R, expansion?.supplement, options.stateColors ? particleColor : undefined, orbitalTreatment); }
+      try { particles = gpu.render(screenX, screenY, depth, t, particleOpacity, R, expansion?.supplement, options.stateColors ? particleColor : undefined, orbitalTreatment, scalable ? SENTINEL_POINT_SCALE : undefined); }
       catch { gpu.destroy(); gpu = null; }
     }
     if (options.palette === 'blue') {
@@ -234,7 +249,7 @@ export function createCockpitCore(canvas, report = () => {}, particleRendererFac
     // Render each cockpit point as light, not a hard disk; keep bloom out of trails.
     if (particles) ctx.drawImage(particles, 0, 0, w, h);
     if (options.palette === 'blue' && !particles) {
-      const orbitalPointScale = Math.min(1, R / 202.8);
+      const orbitalPointScale = scalable ? SENTINEL_POINT_SCALE : Math.min(1, R / 202.8);
       for (let layer = 0; layer < 4; layer++) {
         for (let i = 0; i < COUNT; i++) {
           const core = i < CORE, gold = !core && i % 13 === 0;

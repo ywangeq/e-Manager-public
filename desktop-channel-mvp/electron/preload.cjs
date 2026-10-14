@@ -9,6 +9,12 @@ async function invokeGroup(channel, input) {
 
 contextBridge.exposeInMainWorld("desktopChannel", Object.freeze({
   getEnvironment: () => ipcRenderer.invoke("desktop:get-environment"),
+  getLoginState: () => ipcRenderer.invoke("desktop:get-login-state"),
+  onLoginStateChanged: (listener) => {
+    const wrapped = (_event, state) => listener(state);
+    ipcRenderer.on("desktop:login-state-changed", wrapped);
+    return () => ipcRenderer.removeListener("desktop:login-state-changed", wrapped);
+  },
   getUpdateState: () => ipcRenderer.invoke("desktop:get-update-state"),
   checkForUpdates: () => ipcRenderer.invoke("desktop:check-for-updates"),
   downloadUpdate: () => ipcRenderer.invoke("desktop:download-update"),
@@ -22,6 +28,9 @@ contextBridge.exposeInMainWorld("desktopChannel", Object.freeze({
     ipcRenderer.on("desktop:maximized-state", wrapped);
     return () => ipcRenderer.removeListener("desktop:maximized-state", wrapped);
   },
+  getSentinelScale: () => ipcRenderer.invoke("desktop:get-sentinel-scale"),
+  adjustSentinelScale: (action) => ipcRenderer.invoke("desktop:adjust-sentinel-scale", action),
+  openSentinelMenu: () => ipcRenderer.invoke("desktop:sentinel-menu"),
   beginWindowDrag: (point) => ipcRenderer.send("desktop:begin-window-drag", point),
   moveWindowDrag: (point) => ipcRenderer.send("desktop:move-window-drag", point),
   endWindowDrag: () => ipcRenderer.send("desktop:end-window-drag"),

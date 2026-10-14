@@ -5,6 +5,7 @@ import { normalizeRuntimeAdapterId } from "../external-employee-runtime-declarat
 import { resolveManagedProviderLease } from "../agent-runtime/provider-lease-resolver.mjs";
 import { operationReceiptContextForExecutionOwnership } from "../agent-runtime/operation-receipt-context.mjs";
 import { managedOpenApiToolInvocationCheck } from "../agent-runtime/managed-openapi-tool-executor.mjs";
+import { deviceExecutionInvocationCheck } from "../agent-runtime/device-execution-invocation-policy.mjs";
 import {
   normalizeApprovedToolConfirmation as normalizeToolConfirmation,
   toolConfirmationRequestsFromRuntime,
@@ -283,11 +284,18 @@ function workerQuotaLabel(lease = {}) {
   return lease.consumesSharedWorkerQuota === false ? "专属 Worker 不占共享额度" : "占用共享 Worker 额度";
 }
 
+function runtimeManagementMode(employee = {}) {
+  if (employee.managementCapabilityPlan) return "analysis_and_draft_only";
+  return employee.runtimeBinding?.defaultMode || "review_or_controlled_execution";
+}
+
 function runtimeScopeInstruction(employee = {}) {
-  if (employee.managementCapabilityPlan) {
+  const mode = runtimeManagementMode(employee);
+  if (mode === "analysis_and_draft_only") {
     return "当前阶段只允许分析、资料查询、功能索引、API/任务草案和管理动作草案。";
   }
-  return "当前阶段只允许在已声明能力、输入输出契约和写回边界内进行分析与草案输出。";
+  if (mode === "safe_summary_review_only") return "当前阶段只允许安全摘要与人工复核，不执行外部写入。";
+  return "按本轮有效的 Skill、已声明并启用的 Tool、输入输出契约和写回边界执行用户任务。明确用户指令可授权当前用户权限内的普通操作；每次 Tool 调用仍须校验结构化 action、risk、scope、writebackBoundary 及所需确认，不能由会话级意图代替调用授权。";
 }
 
 function authorizeDesktopMaterialToolCall(toolCall = {}, skillScope = {}, expiresAt = "", {
@@ -774,6 +782,7 @@ function cleanProviderId(value) {
 }
 
 function employeeToolInvocationCheck(args = {}) {
+  if (args.operation?.toolId === "device-cli") return deviceExecutionInvocationCheck(args);
   if (String(args.operation?.toolId || "").trim() === "managed-sandbox-exec" &&
     typeof args.sandboxInvocationCheck === "function") {
     return args.sandboxInvocationCheck(args);
@@ -848,6 +857,7 @@ export {
   runtimePermissionDigest,
   runtimeRecoveryError,
   runtimeScopeInstruction,
+  runtimeManagementMode,
   safeAgentRuntimeExecutionSummary,
   safeConversationSessionSummary,
   safeCredentialChallengeError,

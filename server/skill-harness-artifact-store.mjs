@@ -27,10 +27,18 @@ export function saveHarnessArtifact({ files, skillRoot, identity }) {
   const entries = Object.entries(files).filter(([name]) => name.startsWith(prefix))
     .map(([name, content]) => [name.slice(prefix.length), content]).sort(([a], [b]) => a.localeCompare(b));
   const payload = Buffer.from(JSON.stringify({ contractVersion: "skill-harness-artifact.v1", files: entries }));
-  const artifactDigest = digest(payload);
+  const artifactDigest = putArtifactBytes(payload);
+  const ref = { contractVersion: "skill-harness-artifact-ref.v1", digest: artifactDigest };
+  verifyArtifactIdentity(readHarnessArtifact(ref), identity);
+  return ref;
+}
+
+// Inert content uses the same immutable object store; it does not acquire a harness identity.
+function putArtifactBytes(payload) {
+  const objectDigest = digest(payload);
   const root = path.join(artifactRoot(), "objects");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const target = path.join(root, artifactDigest.slice(7));
+  const target = path.join(root, objectDigest.slice(7));
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
     const fd = fs.openSync(temporary, "wx", 0o400);
@@ -39,11 +47,29 @@ export function saveHarnessArtifact({ files, skillRoot, identity }) {
     syncDirectory(root);
     syncDirectory(artifactRoot());
     syncDirectory(path.dirname(artifactRoot()));
-    if (digest(fs.readFileSync(target)) !== artifactDigest) fail("skill_artifact_integrity_failed");
+    if (digest(fs.readFileSync(target)) !== objectDigest) fail("skill_artifact_integrity_failed");
   } finally { fs.rmSync(temporary, { force: true }); }
-  const ref = { contractVersion: "skill-harness-artifact-ref.v1", digest: artifactDigest };
-  verifyArtifactIdentity(readHarnessArtifact(ref), identity);
-  return ref;
+  return objectDigest;
+}
+
+export function saveSkillResource(bytes) {
+  const payload = Buffer.from(bytes);
+  if (payload.length > 32 * 1024 * 1024) fail("skill_resource_size_exceeded");
+  return { contractVersion: "skill-resource-ref.v1", digest: putArtifactBytes(payload), bytes: payload.length };
+}
+
+export function readSkillResource(ref) {
+  if (ref?.contractVersion !== "skill-resource-ref.v1" || !/^sha256:[a-f0-9]{64}$/.test(ref.digest) ||
+    !Number.isSafeInteger(ref.bytes) || ref.bytes < 0 || ref.bytes > 32 * 1024 * 1024) fail("skill_resource_ref_invalid");
+  const filename = path.join(artifactRoot(), "objects", ref.digest.slice(7));
+  const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || info.size !== ref.bytes) fail("skill_resource_integrity_failed");
+    const bytes = fs.readFileSync(fd);
+    if (digest(bytes) !== ref.digest) fail("skill_resource_integrity_failed");
+    return bytes;
+  } finally { fs.closeSync(fd); }
 }
 
 export function readHarnessArtifact(ref) {

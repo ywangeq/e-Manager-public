@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { normalizeNotificationPolicy, createNotificationSnapshot } from "./schedule-notification-policy.mjs";
 import { createScheduleActivationSnapshotV3 } from "./schedule-activation-snapshot.mjs";
 import { resolveScheduleAgentDependencies } from "./schedule-agent-context.mjs";
 import { calculateLatestDueTime } from "./schedule-due-time-calculator.mjs";
@@ -38,7 +39,8 @@ export function createScheduleConfigurationService({ registry, repository, defin
       controlVersion: control?.controlVersion || 0, state: control?.activationState || "registered",
       emergencyStopped: control?.emergencyStop.active || false,
       controlSyncRequired: !matches(control, schedule), modelSelection: schedule.modelSelection,
-      configuration: Object.fromEntries(CONFIG_FIELDS.map(key => [key, key === "taskInstruction" ? definition.taskInstruction : schedule[key]])) };
+      configuration: { ...Object.fromEntries(CONFIG_FIELDS.map(key => [key, key === "taskInstruction" ? definition.taskInstruction : schedule[key]])),
+        ...(definition.notificationPolicy ? { notificationPolicy: definition.notificationPolicy } : {}) } };
   }
   function requireEditable(id, control, expectedControlVersion) {
     if ((control?.controlVersion || 0) !== expectedControlVersion) throw failure("schedule_control_version_conflict");
@@ -65,19 +67,27 @@ export function createScheduleConfigurationService({ registry, repository, defin
     const previous = repository.get(scheduleId, id);
     if (previous && previous.contractVersion !== "governed-schedule-registration.v3") throw failure("schedule_legacy_configuration_retired");
     if ((previous?.registrationVersion || 0) !== expectedRegistrationVersion) throw failure("governed_schedule_version_conflict");
+    // Older clients edit timing/instructions without sending this optional field.
+    // Preserve the current policy; only an explicit policy can disable/change it.
+    if (previous && !Object.hasOwn(config, "notificationPolicy")) {
+      const policy = definitionFor(previous).notificationPolicy;
+      if (policy) config.notificationPolicy = policy;
+    }
     const control = controlRepository.getControl(id);
     requireEditable(id, control, expectedControlVersion);
     // Stable per-task identity allows explicit task-model assignments. Definition
     // versions are independent of registry versions so inert failed saves can retry.
     const taskId = previous?.taskId || `schedule-${crypto.createHash("sha256").update(JSON.stringify(id)).digest("hex")}`;
+    if (config.notificationPolicy) createNotificationSnapshot(employee, config.notificationPolicy);
     const published = definitionRepository.publishNext({ tenantScope, definition: {
       contractVersion: "schedule-task-execution-definition.v3", executionMode: "shared_agent_runtime",
       taskDefinitionId: taskId, taskInstruction: config.taskInstruction,
+      ...(config.notificationPolicy ? { notificationPolicy: config.notificationPolicy } : {}),
       inputContract: { contractVersion: "schedule-task-input-contract.v3", retrievalMode: "schedule_context" },
       skillPolicyRef: "skill-policy:employee-mounted@v1", toolPolicyRef: "tool-policy:employee-mounted@v1",
       resultContractDigest: RESULT_DIGEST,
     } });
-    const { taskInstruction: _, ...timing } = config;
+    const { taskInstruction: _, notificationPolicy: __, ...timing } = config;
     registry.register({ ...id, employee, actor, expectedRegistrationVersion, modelAssignmentId, scheduleScope: "system",
       configuration: { ...timing, taskId, taskDefinitionVersion: published.definition.taskDefinitionVersion } });
     const schedule = currentSchedule(id);
@@ -137,8 +147,8 @@ function token(value) {
   return value;
 }
 function normalizeConfig(value) {
-  if (!value || Array.isArray(value) || Object.keys(value).length !== CONFIG_FIELDS.length ||
-    Object.keys(value).some(key => !CONFIG_FIELDS.includes(key))) throw failure("schedule_configuration_invalid");
+  if (!value || Array.isArray(value) || Object.keys(value).length !== CONFIG_FIELDS.length + (Object.hasOwn(value, "notificationPolicy") ? 1 : 0) ||
+    Object.keys(value).some(key => ![...CONFIG_FIELDS, "notificationPolicy"].includes(key))) throw failure("schedule_configuration_invalid");
   for (const [key, max] of [["title", 160], ["taskInstruction", 16384], ["schedule", 120], ["timezone", 100]]) {
     if (typeof value[key] !== "string" || !value[key].trim() || value[key].length > max) throw failure("schedule_configuration_invalid");
   }
@@ -147,6 +157,7 @@ function normalizeConfig(value) {
   }
   calculateLatestDueTime({ cronExpression: value.schedule, timezone: value.timezone,
     afterExclusive: "2026-01-01T00:00:00.000Z", throughInclusive: "2026-01-01T00:00:00.000Z" });
-  return Object.fromEntries(CONFIG_FIELDS.map(key => [key, typeof value[key] === "string" ? value[key].trim() : value[key]]));
+  return { ...Object.fromEntries(CONFIG_FIELDS.map(key => [key, typeof value[key] === "string" ? value[key].trim() : value[key]])),
+    ...(Object.hasOwn(value, "notificationPolicy") ? { notificationPolicy: normalizeNotificationPolicy(value.notificationPolicy) } : {}) };
 }
 function failure(code) { return Object.assign(new Error(code), { code }); }

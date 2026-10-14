@@ -71,6 +71,22 @@ export function createDigitalEmployeeRuntimeEventStore({
     });
   }
 
+  function withRuntimeEvidence(employees = [], options = {}) {
+    const eventsByEmployee = groupCompletedEventsByEmployee(readStore().events, options);
+    const canonicalByEmployee = canonicalUsageByEmployee();
+    return employees.map(employee => {
+      const id = cleanStableId(employee.id);
+      const events = eventsByEmployee.get(id) || [];
+      const canonicalUsage = canonicalByEmployee.get(id);
+      if (!events.length && !canonicalUsage) return employee;
+      const updatedAt = events.reduce((latest, event) => latestTextTime(latest, event.occurredAt), "");
+      // Preserve legacy evidence/time completion without calculating UI heatmaps
+      // or joining usage counts into the execution projection.
+      const { runtimeUsage, ...runtimeEvidence } = mergeRuntimeEvidence(employee.runtimeEvidence, {}, { updatedAt }, employee.id);
+      return { ...employee, runtimeEvidence: canonicalUsage ? { ...runtimeEvidence, usageCountSource: "canonical_execution_task" } : runtimeEvidence };
+    });
+  }
+
   function canonicalUsageByEmployee(employeeId = null) {
     if (!tenantScope || typeof executionTaskRepository?.summarizeUsageByEmployee !== "function") return new Map();
     try {
@@ -237,6 +253,7 @@ export function createDigitalEmployeeRuntimeEventStore({
     listEmployeeRuntimeTasks,
     readEvents,
     recordTaskCallEvent,
+    withRuntimeEvidence,
     withRuntimeUsage,
   };
 }

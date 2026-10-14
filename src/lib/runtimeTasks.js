@@ -1,3 +1,6 @@
+import { projectDesktopTaskActivitySnapshot } from "../../desktop-channel-mvp/shared/desktop-task-activity.mjs";
+export { desktopTaskActivityStatusLabel as runtimeActivityStatusLabel } from "../../desktop-channel-mvp/shared/desktop-task-activity.mjs";
+
 export const RUNTIME_EVIDENCE_NOT_PROJECTED = Object.freeze({
   status: "模型调用证据未投影至任务台账",
   request: "任务台账未提供模型请求证据；无法据此判断是否调用",
@@ -49,4 +52,23 @@ export function sortRuntimeTasksLatestFirst(tasks = []) {
 }
 function runtimeTaskTimestamp(task = {}) {
   return String(task.updatedAt || task.submittedAt || task.trigger?.receivedAt || "");
+}
+
+export function runtimeRecordedActivities(task = {}) {
+  return projectDesktopTaskActivitySnapshot({ task }, { expectedTaskId: task.id })?.activities || [];
+}
+
+export function runtimePostExecutionBlock(task = {}) {
+  if (task.status !== "blocked") return null;
+  const evidence = task.execution?.agentRuntime;
+  const activities = runtimeRecordedActivities(task);
+  if (evidence?.realModelRequested !== true && !activities.some(item => ["running", "completed", "failed", "target_rejected"].includes(item.status))) return null;
+  const code = String(task.execution?.resultSummary || task.execution?.summary || task.nextGate || task.lastErrorCode || "");
+  const writebackUnknown = ["trigger_review_writeback_outcome_unknown", "external_effect_outcome_unknown"].includes(code);
+  const onlyModelRequest = !activities.length && evidence?.status !== "model_response_received";
+  return {
+    key: "executed_blocked", group: "failed", tone: "warn", statusLabel: onlyModelRequest ? "已请求模型，后续受阻" : "已执行，后续受阻",
+    resultLabel: onlyModelRequest ? "已请求模型，后续受阻" : writebackUnknown ? "已执行，写回待核对" : "已执行，后续受阻",
+    reason: writebackUnknown ? "已记录执行；写回效果未确认，需核对回执。" : "已记录真实执行；后续环节未完成。",
+  };
 }

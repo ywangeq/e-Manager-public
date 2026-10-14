@@ -1,4 +1,4 @@
-import { deviceReadOperations } from "../tool-registry/device-read-operations.mjs";
+import { deviceExecutionOperations } from "../tool-registry/device-execution-operations.mjs";
 import path from "node:path";
 import { resolveDigitalWorkforceDataDir } from "../local-data-root.mjs";
 import { createToolAssetRepository } from "../tool-registry/tool-asset-repository.mjs";
@@ -80,10 +80,16 @@ export function createRuntimeToolCapabilities({ projectRoot, env = process.env, 
   }
   function publishedDeviceReads() {
     initializeReader();
-    return deviceReadOperations.flatMap(entry => {
+    return deviceExecutionOperations.flatMap(entry => {
       const asset = assetRepository.resolvePublished(entry.descriptor.toolId);
       return asset?.kind === "builtin" && asset.catalog?.credentialMode === entry.descriptor.credentialMode ? [{ ...entry, publicationRevision: asset.assetRevision }] : [];
     });
   }
-  return Object.freeze({ descriptors, deviceReadOperations: publishedDeviceReads, close });
+  function notificationPublication() {
+    initializeReader();
+    const asset = assetRepository.resolvePublished("channel-notifications");
+    return asset?.kind === "builtin" && asset.catalog?.source === "registered-channel-notifications.v1"
+      ? asset.assetRevision : null;
+  }
+  return Object.freeze({ descriptors, notificationPublication, deviceExecutionOperations: publishedDeviceReads, close });
 }

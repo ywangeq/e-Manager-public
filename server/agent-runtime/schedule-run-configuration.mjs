@@ -1,6 +1,7 @@
 import { projectRunnableGovernedScheduleFromActivationSnapshot } from "./schedule-activation-snapshot.mjs";
 import { assertDependencyContextStorageBoundary } from "./dependency-context.mjs";
 import crypto from "node:crypto";
+import { normalizeNotificationSnapshot } from "./schedule-notification-policy.mjs";
 import { normalizeTaskModelBinding } from "./governed-schedule-registry.mjs";
 import { normalizeProviderTimeoutPolicy } from "./provider-timeout-policy.mjs";
 
@@ -96,7 +97,7 @@ export function projectScheduleFromRunConfiguration(snapshot, record, intent) {
 
 function normalizeConfiguration(value, binding) {
   if (!value || Object.getPrototypeOf(value) !== Object.prototype ||
-    Object.keys(value).sort().join() !== [...fields].sort().join()) throw failure("schedule_run_configuration_invalid");
+    Object.keys(value).sort().join() !== [...fields, ...(Object.hasOwn(value, "notificationSnapshot") ? ["notificationSnapshot"] : [])].sort().join()) throw failure("schedule_run_configuration_invalid");
   const context = value.dependencyContext;
   if (context?.contractVersion !== "digital-employee-runtime-dependency-context.v2" ||
     context.employee?.id !== binding.employeeId || !context.employee?.version ||
@@ -109,14 +110,15 @@ function normalizeConfiguration(value, binding) {
   // Only the assembled execution context is accepted; raw employee/catalog objects
   // and Provider credentials are not members of this contract.
   const normalized = { dependencyContext: context,
+    ...(Object.hasOwn(value, "notificationSnapshot") ? { notificationSnapshot: normalizeNotificationSnapshot(value.notificationSnapshot) } : {}),
     taskModelBinding: normalizeTaskModelBinding(value.taskModelBinding),
     providerTimeoutPolicy: normalizeProviderTimeoutPolicy(value.providerTimeoutPolicy) };
   validateJson(normalized);
   const encoded = JSON.stringify(normalized);
-  if (Buffer.byteLength(encoded) > 1024 * 1024) throw failure("schedule_run_configuration_too_large");
+  if (Buffer.byteLength(encoded) > 128 * 1024 * 1024) throw failure("schedule_run_configuration_too_large");
   return JSON.parse(encoded);
 }
-function validateJson(value, depth = 0, budget = { remaining: 25000 }) {
+function validateJson(value, depth = 0, budget = { remaining: 500000 }) {
   if (--budget.remaining < 0 || depth > 32) throw failure("schedule_run_configuration_too_large");
   if (value === null || typeof value === "string" || typeof value === "boolean") return;
   if (typeof value === "number" && Number.isFinite(value)) return;

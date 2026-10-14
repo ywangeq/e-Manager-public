@@ -2,6 +2,7 @@ import { buildCapabilityCatalog } from "./control-plane-capability-catalog.mjs";
 import { evaluateInvocationRequest } from "./control-plane-policy.mjs";
 import { createManagedSandboxProfileHandlers } from "./control-plane/managed-sandbox-profile-routes.mjs";
 import { createToolBindingHandlers } from "./control-plane/tool-binding-routes.mjs";
+import { unresolvedMountedSkillsForEmployee } from "../src/lib/digitalEmployeePackage.js";
 
 export function createControlPlaneHandlers({
   basicSkills,
@@ -360,7 +361,11 @@ export function createControlPlaneHandlers({
       });
     }
     const employee = currentDigitalEmployeesList().find((item) => item.id === cleanText(input.employeeId));
-    const skillMatch = findSkillForMount(input.skillId);
+    let skillMatch = findSkillForMount(input.skillId);
+    if (!skillMatch && employee && action === "unmount") {
+      skillMatch = unresolvedMountedSkillsForEmployee(employee, basicSkills, currentBusinessSkillsList(), currentSkillMountRequestsList())
+        .find((option) => option.skill.id === cleanText(input.skillId) && option.kind === cleanText(input.skillKind));
+    }
     if (!employee || !skillMatch?.skill) {
       return sendJson(res, 404, {
         ok: false,
@@ -632,7 +637,7 @@ export function createControlPlaneHandlers({
       employeeLevel: employee.level,
       skillId: skill.id,
       skillApiId: skill.skillApiId || skill.id,
-      sourceSkillId: skill.sourceSkillId || `catalog:${skill.id}`,
+      sourceSkillId: skill.sourceSkillId || (skill.runtimeEligibility?.reason === "skill_not_found" ? "" : `catalog:${skill.id}`),
       skillName: skill.name,
       skillVersion: skill.version,
       skillKind,

@@ -93,6 +93,9 @@ function resolveEffectiveSkillScope({ employee = {}, skills = [], workerBinding 
 }
 
 function skillRuntimeEligibility(skill = {}) {
+  if (skill.runtimeInstructions?.truncated === true || (skill.runtimeReferences || []).some(reference => reference?.truncated === true)) {
+    return { allowed: false, reason: "skill_runtime_documents_incomplete" };
+  }
   const declared = skill.runtimeEligibility;
   if (typeof declared?.allowed === "boolean") {
     return {

@@ -1,3 +1,4 @@
+import OpsModelRequestAnalyticsPanel from "./OpsModelRequestAnalyticsPanel";
 import { smoothTrendPath } from "../lib/smoothTrend.js";
 import OpsTaskAnalyticsPanel from "./OpsTaskAnalyticsPanel";
 import {
@@ -1061,6 +1062,13 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
       detail: `${observationMetrics.intervention + observationMetrics.watch} 个待关注`,
     },
     {
+      id: "model-requests",
+      icon: ChartColumnIncreasing,
+      label: "模型调用",
+      description: "请求峰值 / 上下文",
+      detail: "5 / 10 分钟活跃窗口",
+    },
+    {
       id: "employees",
       icon: UsersRound,
       label: "员工明细",
@@ -1309,6 +1317,8 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
             }}
           />
         ) : null}
+
+        {activeOpsSheet === "model-requests" ? <OpsModelRequestAnalyticsPanel employees={employees} /> : null}
 
         {activeOpsSheet === "usage" ? (
           <>

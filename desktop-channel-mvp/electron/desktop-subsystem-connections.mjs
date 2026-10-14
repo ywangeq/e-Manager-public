@@ -1,20 +1,20 @@
 import { subsystemConnectionsFromEmployees } from "../shared/desktop-subsystem-connections.mjs";
 
 const CONTRACT = "desktop-subsystem-connections.v1";
-const STATES = new Set(["connected", "authenticated", "disconnected", "expired", "checking", "verification_required", "account_blocked", "not_configured", "unavailable", "unknown", "on_demand"]);
+const STATES = new Set(["connected", "authenticated", "disconnected", "expired", "checking", "verification_required", "account_blocked", "not_configured", "configuration_required", "permission_denied", "unavailable", "unknown", "on_demand"]);
 const ACTIONS = new Set(["connect", "check", "disconnect"]);
 
 export function createDesktopSubsystemConnections({ actorContext, isExpectedActor, adapters = new Map(), personalConnectionIds = [], notify = () => {} }) {
   let catalog = [];
   let revision = 0;
-  let timer = null;
+  let timers = [];
   const pending = new Map();
 
   function clear() {
     revision++;
     catalog = [];
-    clearInterval(timer);
-    timer = null;
+    for (const timer of timers) clearInterval(timer);
+    timers = [];
     for (const operation of pending.values()) operation.controller.abort();
     pending.clear();
   }
@@ -30,8 +30,20 @@ export function createDesktopSubsystemConnections({ actorContext, isExpectedActo
         catalog.push({ id, name: adapter.name, credentialMode: adapter.credentialMode, employees: [] });
       }
     }
-    timer = setInterval(() => { void checkAll(); }, 5 * 60_000);
+    const timer = setInterval(() => { void checkAll(); }, 5 * 60_000);
     timer.unref?.();
+    timers.push(timer);
+    // Authentication adapters may require a fresher identity proof than the
+    // ordinary subsystem cadence. Reuse the same governed check path; never
+    // turn a display snapshot into authority or shorten other adapters' cadence.
+    for (const connection of catalog) {
+      const adapter = adapterFor(connection);
+      const interval = adapter?.recheckIntervalMs;
+      if (typeof adapter?.check !== "function" || !Number.isSafeInteger(interval) || interval < 10_000 || interval >= 5 * 60_000) continue;
+      const refresh = setInterval(() => { void checkAll(connection.id); }, interval);
+      refresh.unref?.();
+      timers.push(refresh);
+    }
   }
 
   async function list() {
@@ -100,10 +112,10 @@ export function createDesktopSubsystemConnections({ actorContext, isExpectedActo
     return list();
   }
 
-  async function checkAll() {
+  async function checkAll(connectionId = null) {
     const snapshot = await list();
     if (!snapshot.ok) return;
-    await Promise.all(snapshot.connections.filter(item => item.actions.includes("check") && ["connected", "authenticated", "verification_required", "unavailable"].includes(item.state))
+    await Promise.all(snapshot.connections.filter(item => (!connectionId || item.id === connectionId) && item.actions.includes("check") && ["connected", "authenticated", "verification_required", "unavailable"].includes(item.state))
       .map(item => request({ action: "check", connectionId: item.id })));
   }
 

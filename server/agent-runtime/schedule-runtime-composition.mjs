@@ -1,5 +1,7 @@
 import { operationReceiptContextForExecutionOwnership } from "./operation-receipt-context.mjs";
 import crypto from "node:crypto";
+import { createChannelNotificationTool } from "../channels/notification-tool.mjs";
+import { createNotificationSnapshot } from "./schedule-notification-policy.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { createSqliteScheduleControlRepository } from "./sqlite-schedule-control-repository.mjs";
 import { createSqliteScheduleTriggerRepository } from "./sqlite-schedule-trigger-repository.mjs";
@@ -14,7 +16,7 @@ import { createScheduleOneShotScannerCoordinator } from "./schedule-one-shot-sca
 import { createScheduleScanRuntimeCoordinator } from "./schedule-scan-runtime-coordinator.mjs";
 import { createScheduleManualExecutionService } from "./schedule-manual-execution-service.mjs";
 import { createEmployeeToolExecutor } from "./employee-tool-executor.mjs";
-import { managedOpenApiToolInvocationCheck } from "./managed-openapi-tool-executor.mjs";
+import { managedOpenApiBinding, managedOpenApiToolInvocationCheck } from "./managed-openapi-tool-executor.mjs";
 import { skillToolCompletionPolicies } from "./skill-tool-completion-policy.mjs";
 
 // Center composition only: no personal session, second scheduler, or business executor.
@@ -22,6 +24,8 @@ export function createScheduleRuntimeComposition({ tenantScope, controlDatabaseP
   registry, resolveEmployee, getBusinessSkills, resolveDefinition, deriveKey, executionTaskRepository,
   agentExecutionService, workspaceManager, taskArtifactService, resolveProviderLease,
   managedOpenApiTools, idempotentEffectService, operationReceiptProjector,
+  notificationTransport = null, resolveNotificationRecipient = null, resolveNotificationChannel = null,
+  notificationPublication = null, publicOrigin = process.env.FRONTEND_ORIGIN || "http://127.0.0.1:14878",
   authorizeManagementSession, managementActor, wakeWorker,
   now = () => new Date().toISOString(), scanIntervalMs = 30_000,
   setIntervalFn = setInterval, clearIntervalFn = clearInterval } = {}) {
@@ -65,17 +69,40 @@ export function createScheduleRuntimeComposition({ tenantScope, controlDatabaseP
     return { allowed: true, employee };
   }
   const resolveContext = createScheduleAgentContextResolver({ resolveCurrent, resolveDefinition, resolveProviderLease,
-    createToolExecutor: ({ employee, dependencyContext, revalidate, ownership }) => createEmployeeToolExecutor({
-      employee, managedOpenApiTools, idempotentEffectService, operationReceiptProjector,
-      defaultOperationReceiptContext: operationReceiptContextForExecutionOwnership(ownership),
-      toolCompletionPolicies: skillToolCompletionPolicies(dependencyContext.callableSkills),
-      authorizeToolCall: async (toolCall, operation, allOperations) => {
+    createToolExecutor: async ({ employee, task, snapshot, definition, notificationSnapshot, signal, dependencyContext, revalidate, ownership }) => {
+      const publication = notificationPublication?.();
+      const channelSnapshot = notificationSnapshot?.policy.enabled && resolveNotificationChannel
+        ? await resolveNotificationChannel({ employeeId: task.employeeId }) : null;
+      const authorizeToolCall = async (toolCall, operation, allOperations) => {
         const frozen = managedOpenApiToolInvocationCheck({ employee, toolCall, operation, allOperations });
         if (frozen.status !== "allowed") return frozen;
         const current = await revalidate(operation);
         return managedOpenApiToolInvocationCheck({ employee: current.employee, toolCall, operation, allOperations });
-      },
-    }),
+      };
+      return createEmployeeToolExecutor({
+      employee, managedOpenApiTools, idempotentEffectService, operationReceiptProjector,
+      additionalExecutors: notificationTransport && resolveNotificationRecipient ? [createChannelNotificationTool({
+        task, snapshot: notificationSnapshot, signal, publicOrigin,
+        toolEnabled: Boolean(publication && managedOpenApiBinding(employee, "channel-notifications")),
+        authorizeToolCall,
+        channelSnapshot, channelAuthority: () => resolveNotificationChannel?.({ employeeId: task.employeeId }),
+        publicationCurrent: () => Boolean(publication) && notificationPublication?.() === publication,
+        send: notificationTransport, resolveRecipient: resolveNotificationRecipient,
+        idempotentEffectService, operationReceiptProjector,
+        operationReceiptContext: operationReceiptContextForExecutionOwnership(ownership),
+        currentAuthority: async () => {
+          const current = await revalidate({ toolId: "channel-notifications", action: "send_registered_notice", risk: "controlled_write",
+            scope: ["channel_notifications:registered_targets"], writebackBoundary: "feishu_registered_notice" });
+          const currentBinding = registry.resolveAgentRunBinding({ tenantScope, employee: current.employee, scheduleId: snapshot.scheduleId });
+          if (currentBinding.schedule.executionContractDigest !== snapshot.executionContractDigest) throw failure("schedule_agent_registration_changed");
+          return { employee: current.employee, snapshot: definition.notificationPolicy
+            ? createNotificationSnapshot(current.employee, definition.notificationPolicy) : null };
+        },
+      })] : [],
+      defaultOperationReceiptContext: operationReceiptContextForExecutionOwnership(ownership),
+      toolCompletionPolicies: skillToolCompletionPolicies(dependencyContext.callableSkills),
+      authorizeToolCall,
+    }); },
   });
   const adapter = createScheduleRunAgentAdapter({ agentExecutionService, resolveContext,
     settleResult: createScheduleAgentResultSettler({ workspaceManager, taskArtifactService, now: () => new Date(now()) }) });

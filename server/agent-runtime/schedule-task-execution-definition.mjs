@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { normalizeNotificationPolicy } from "./schedule-notification-policy.mjs";
 import {
   normalizeScheduleTaskInputRetentionDefinition,
 } from "./schedule-task-input-retention-contract.mjs";
@@ -65,7 +66,7 @@ export function normalizeScheduleTaskExecutionDefinition(value = {}) {
 // This profile declares immutable inputs, not execution permission. Activation and every
 // Runtime Tool call must independently resolve and authorize the referenced policies.
 export function normalizeScheduleAgentTaskDefinition(value = {}) {
-  exactObject(value, AGENT_DEFINITION_FIELDS, "schedule_task_execution_definition_invalid");
+  exactObject(value, Object.hasOwn(value, "notificationPolicy") ? new Set([...AGENT_DEFINITION_FIELDS, "notificationPolicy"]) : AGENT_DEFINITION_FIELDS, "schedule_task_execution_definition_invalid");
   if (value.contractVersion !== CONTRACT_VERSION_V3 || value.executionMode !== "shared_agent_runtime") {
     throw definitionError("schedule_task_execution_definition_contract_invalid");
   }
@@ -78,6 +79,7 @@ export function normalizeScheduleAgentTaskDefinition(value = {}) {
     taskDefinitionId: token(value.taskDefinitionId, "taskDefinitionId"),
     taskDefinitionVersion: positiveInteger(value.taskDefinitionVersion, "taskDefinitionVersion"),
     executionMode: "shared_agent_runtime",
+    ...(Object.hasOwn(value, "notificationPolicy") ? { notificationPolicy: normalizeNotificationPolicy(value.notificationPolicy) } : {}),
     taskInstruction: boundedText(value.taskInstruction, "taskInstruction", 16 * 1024),
     inputContract,
     skillPolicyRef: policyReference(value.skillPolicyRef, "skill-policy"),

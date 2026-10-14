@@ -1,10 +1,15 @@
 import { localCenterUrl } from "../shared/local-center.mjs";
+import { createAsyncSafeStorageEncryption } from "./async-safe-storage.mjs";
+import { createTaskDisplayCache, TASK_DISPLAY_CACHE_FILE_VERSION } from "./task-display-cache.mjs";
+import { awaitAbortableOperation } from "../shared/abortable-operation.mjs";
 import { registerLocalCalendarIpc } from "./local-calendar-ipc.mjs";
 import { createLocalCalendarService } from "./local-calendar-service.mjs";
+import { createLocalPersonalAutomationDispatcher } from "./local-personal-automation-dispatcher.mjs";
+import { createPersonalAutomationWorkspace } from "./personal-automation-workspace.mjs";
 import { createFeishuCalendarCache } from "./feishu-calendar-cache.mjs";
-import { validFeishuCalendarUrl } from "../shared/feishu-calendar-read-contract.mjs";
+import { validFeishuCalendarUrl } from "../shared/calendar-cache-contract.mjs";
 import { createFeishuCalendarProjection } from "./feishu-calendar-projection.mjs";
-import { createManagedFeishuReadAdapters } from "./managed-feishu-read-adapter.mjs";
+import { createManagedCliExecutionAdapter, officialCliFailureCode } from "./managed-cli-execution-adapter.mjs";
 import { createDesktopConfirmationOutbox, CONFIRMATION_DELIVERY_MESSAGE } from "./desktop-confirmation-outbox.mjs";
 import { deliverToolConfirmation, readConfirmationDeliveryResponse } from "./desktop-confirmation-delivery.mjs";
 import { registerDesktopPersonalAutomationsIpc } from "./desktop-personal-automations.mjs";
@@ -20,6 +25,8 @@ import { createUnsignedUpdateDownload } from "./unsigned-update-download.mjs";
 import { createDesktopUpdateSignalClient } from "./release-update-signal-client.mjs";
 import { createDesktopPresenceClient } from "./desktop-presence-client.mjs";
 import { createDesktopUpdatePreferenceFilePersistence } from "./release-update-preference-file.mjs";
+import { createSentinelScalePreferences } from "./sentinel-scale-preferences.mjs";
+import { nextSentinelScale, sentinelSizeForWorkArea } from "../shared/sentinel-scale.mjs";
 import { createWindowSizePreferences } from "./window-size-preferences.mjs";
 import { createDesktopTaskFollowService } from "./desktop-task-follow-service.mjs";
 import { createDesktopMyTasksService, registerDesktopMyTasksIpc } from "./desktop-my-tasks-service.mjs";
@@ -89,6 +96,8 @@ import { createDesktopFeishuAuthorization } from "./desktop-feishu-authorization
 import { createDesktopSubsystemConnections, registerDesktopSubsystemConnectionsIpc } from "./desktop-subsystem-connections.mjs";
 import { createDesktopDeviceTools } from "./desktop-device-tools.mjs";
 import { createDesktopFeishuCliConnection } from "./desktop-feishu-cli-connection.mjs";
+import { createManagedLarkCli } from "./managed-lark-cli.mjs";
+import { createManagedLarkAuthorizationResources } from "./managed-lark-authorization-resources.mjs";
 import { createFeishuAssociationIntentStore } from "./feishu-association-intent-store.mjs";
 import { projectDataflowCredentialStatus, subsystemAuthenticationState } from "../shared/desktop-subsystem-connections.mjs";
 import {
@@ -130,10 +139,15 @@ let dataflowLoginStatusTimer = null;
 let dataflowLoginController = null;
 let sessionRevalidateTimer = null;
 let sessionRevalidationPromise = null;
+let desktopLogoutPromise = null;
+let desktopLogoutInProgress = false;
+let desktopLogoutCliCleanup = null;
+const desktopIdentityRequests = new Map();
 let releaseUpdateService = null;
 let releaseUpdateSignalClient = null;
 let desktopPresenceClient = null;
 let localCalendarService = null;
+let localPersonalAutomationDispatcher = null;
 let localCalendarLoading = null;
 let desktopDeviceTools = null;
 const deviceReadDiagnostics = [];
@@ -141,7 +155,9 @@ let deviceDiagnosticWrite = Promise.resolve();
 let groupReadAssociationGeneration = null;
 const feishuCalendarCache = createFeishuCalendarCache({
   directory: () => path.join(app.getPath("userData"), "calendar-display.v1"),
-  encryption: {...safeStorageEncryption(), isAvailable: () => safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== "basic_text"},
+  encryption: safeStorageEncryption(),
+  isCurrentScope: value => GROUP_STUDIO && isExpectedDesktopActor(value.actorKey,value.actorVersion) &&
+    value.center === serverUrl && value.associationGeneration === feishuCliConnection.associationGeneration(),
 });
 const feishuCalendarProjection = createFeishuCalendarProjection({ persist: (value,snapshots) => {
   const binding = feishuCliConnection.verifiedCacheBinding();
@@ -160,6 +176,8 @@ let expanded = START_EXPANDED;
 let expandedWindowSize = { ...EXPANDED_SIZE };
 let windowSizePreferences = null;
 let collapsedWindowPosition = null;
+let sentinelScalePreferences = null;
+let sentinelScale = 100;
 let activeWindowDrag = null;
 let quitting = false;
 let serverUrl = DEFAULT_SERVER_URL;
@@ -167,6 +185,7 @@ let serverUrlSource = "fallback";
 let serverConfigurationError = "";
 let allowMvpPrivateLanCredentialTransport = false;
 let conversationDisplayCache = null;
+let taskDisplayCache = null;
 let conversationHistoryBootstrap = null;
 let confirmationOutbox = null;
 let confirmationRecoveryPromise = null;
@@ -200,8 +219,28 @@ const desktopSandboxDeviceSession = process.platform === "darwin"
   ? createDesktopSandboxDeviceSession()
   : null;
 const desktopEmployeeToolIds = new Map();
+const personalAutomationWorkspace = desktopSandboxDeviceSession ? createPersonalAutomationWorkspace({
+  context:()=>({actorKey:activeActorKey,version:activeActorContextVersion,center:serverUrl}),
+  createSelection:({employeeId})=>{
+    if(!isManagedLocalCenterOrigin(serverUrl))throw Error("personal_automation_device_unavailable");
+    const selectionRef=crypto.randomUUID(),expiresAt=Date.now()+DESKTOP_MATERIAL_GRANT_TTL_MS;
+    deviceWorkspaceSelections.set(selectionRef,{actorKey:activeActorKey,authorizedEmployeeId:employeeId,expiresAt,files:[]});
+    pruneSelections();
+    return {selectionRef,expiresAt:new Date(expiresAt).toISOString(),workspaceInputDigest:planDesktopSandboxWorkspaceInputs([]).workspaceInputDigest};
+  },
+  discardSelection:selectionRef=>deviceWorkspaceSelections.delete(selectionRef),
+  bindTask:input=>desktopSandboxMainDispatch?.bindAuthorizedTaskInput(input),
+  execute:({taskId})=>desktopSandboxMainDispatch.claimAndExecute({centerOrigin:serverUrl,claimPath:"/api/channels/desktop/sandbox-dispatch/claim",taskId}),
+}) : null;
+let desktopCalendarEmployee = null;
+const retiredLocalAssistantTasks = new Set();
+const managedLarkCli = createManagedLarkCli({resourcesPath:() => process.resourcesPath,userDataPath:() => app.getPath("userData"),
+  centerOrigin:() => serverUrl,actorContext:() => ({key:activeActorKey,version:activeActorContextVersion}),isExpectedActor:isExpectedDesktopActor});
+const managedLarkAuthorizationResources = createManagedLarkAuthorizationResources({cli:managedLarkCli});
 const feishuCliConnection = createDesktopFeishuCliConnection({
-  onDisconnect: actor => feishuCalendarCache.removeActor({center:serverUrl,actorKey:actor.key}),
+  run:async (args,options) => {const result=await managedLarkCli.run(args,options);const code=officialCliFailureCode(result);if(code)throw Object.assign(new Error(code),{code});return result.value;},
+  onCredentialChange:() => managedLarkCli.clearBusiness(),
+  onDisconnect: async actor => {await managedLarkCli.run(["auth","logout","--json"]).catch(() => {});feishuCalendarCache.removeActor({center:serverUrl,actorKey:actor.key});},
   isExpectedActor: isExpectedDesktopActor,
   actorContext: () => ({ key: activeActorKey, version: activeActorContextVersion }),
   intentStore: GROUP_STUDIO ? createFeishuAssociationIntentStore({
@@ -211,8 +250,9 @@ const feishuCliConnection = createDesktopFeishuCliConnection({
   readActor: async ({ signal } = {}) => {
     const key = activeActorKey, version = activeActorContextVersion;
     if (!key) return null;
-    const response = await desktopFetch("/api/me", { signal, headers: { Accept: "application/json" } });
-    const data = await response.json();
+    const requestSignal=AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(10_000)]);
+    const response = await awaitAbortableOperation(desktopFetch("/api/me", { signal:requestSignal, headers: { Accept: "application/json" } }),requestSignal);
+    const data = await awaitAbortableOperation(response.json(),requestSignal);
     if (!response.ok || data.ok !== true || !data.session || !isExpectedDesktopActor(key, version)) return null;
     const actor = data.session;
     const returnedKey = cleanMessage(actor.employeeId || actor.email || actor.feishuUserId || actor.employeeNo || "").toLowerCase();
@@ -222,6 +262,9 @@ const feishuCliConnection = createDesktopFeishuCliConnection({
   },
 });
 const feishuAuthorization = createDesktopFeishuAuthorization({
+  run:managedLarkCli.run,configure:managedLarkAuthorizationResources.configure,qr:managedLarkAuthorizationResources.qr,
+  install:async () => {throw new Error("bundled_cli_missing");},
+  onAuthorizationChange:(busy) => managedLarkCli.setAuthorizationBusy(busy),
   actorContext: () => ({ key: activeActorKey, version: activeActorContextVersion }),
   isExpectedActor: isExpectedDesktopActor, connection: {
     status: feishuCliConnection.status, check: feishuCliConnection.check,
@@ -261,6 +304,13 @@ const desktopTaskFollowService = createDesktopTaskFollowService({
 });
 const desktopMyTasksService = createDesktopMyTasksService({
   desktopFetch,
+  centerScope: taskDisplayCenterScope,
+  canReadCachedDetail: () => Boolean(activeActorKey && Date.parse(conversationHistoryBootstrap?.authExpiresAt) > Date.now()),
+  displayCache: {
+    read: (...args) => taskDisplayCache?.read(...args) || Promise.resolve(null),
+    write: (...args) => taskDisplayCache?.write(...args) || Promise.resolve(),
+    clearActor: (...args) => taskDisplayCache?.clearActor(...args) || Promise.resolve(),
+  },
   isExpectedActor: isExpectedDesktopActor,
   onListFailure: () => desktopTaskFollowService.retainMyTasks([]),
   onListProjection: (page) => desktopTaskFollowService.retainMyTasks(
@@ -285,6 +335,11 @@ app.whenReady().then(async () => {
     onFailure: () => console.warn("[desktop-window] size_preference_save_failed"),
   });
   expandedWindowSize = windowSizePreferences.read();
+  if (GROUP_STUDIO) {
+    sentinelScalePreferences = createSentinelScalePreferences(path.join(app.getPath("userData"), "sentinel-scale.v1.json"),
+      () => console.warn("[desktop-window] sentinel_preference_save_failed"));
+    sentinelScale = sentinelScalePreferences.read();
+  }
   serverIsHealthy = createDesktopCenterHealthCheck({ browserSession: session.defaultSession });
   const endpoint = await resolveServerEndpoint();
   releaseUpdateSettings = await readManagedUpdateSettings();
@@ -316,9 +371,15 @@ app.whenReady().then(async () => {
       });
     },
   });
+  taskDisplayCache = createTaskDisplayCache({ encryption: safeStorageEncryption(),
+    persistence: createEncryptedConversationDisplayCacheFilePersistence({
+      filePath: path.join(app.getPath("userData"), "task-display-cache.v1.json"),
+      contractVersion: TASK_DISPLAY_CACHE_FILE_VERSION,
+    }),
+  });
   confirmationOutbox = createDesktopConfirmationOutbox({
     filePath:path.join(app.getPath("userData"),"confirmation-delivery.enc.v1.json"),
-    encryption:{...safeStorageEncryption(),isAvailable:() => safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== "basic_text"},
+    encryption:safeStorageEncryption(),
   });
   releaseUpdateChannel = releaseUpdateSettings.channel;
   serverUrl = endpoint.url;
@@ -368,13 +429,14 @@ app.whenReady().then(async () => {
   createMainWindow();
   createTray();
   if (GROUP_STUDIO) void ensureLocalCalendar().catch(() => {});
-  powerMonitor.on("suspend", () => { localCalendarService?.suspend(); void desktopDeviceTools?.stop(); });
+  powerMonitor.on("suspend", () => { localPersonalAutomationDispatcher?.invalidate(); localCalendarService?.suspend(); void desktopDeviceTools?.stop(); });
   powerMonitor.on("resume", () => { localCalendarService?.resume(); void desktopDeviceTools?.ensure().catch(() => {}); });
   installSessionRevalidationTriggers();
   setReleaseUpdateState({ signal: { status: "authentication_required" } });
 });
 
 app.on("before-quit", (event) => {
+  sentinelScalePreferences?.flush();
   windowSizePreferences?.flush();
   if (!quitting && (desktopPresenceClient || localCalendarService)) {
     event.preventDefault();
@@ -382,6 +444,7 @@ app.on("before-quit", (event) => {
     const client = desktopPresenceClient;
     desktopPresenceClient = null;
     const local = localCalendarService; localCalendarService = null;
+    localPersonalAutomationDispatcher?.invalidate();localPersonalAutomationDispatcher=null;
     void Promise.allSettled([client?.stop(), local?.close(), desktopDeviceTools?.stop()]).finally(() => app.quit());
     return;
   }
@@ -410,7 +473,7 @@ app.on("activate", () => {
 
 function createMainWindow() {
   const initialResizePolicy = windowResizePolicyForState({
-    collapsedSize: COLLAPSED_SIZE,
+    collapsedSize: collapsedSizeForWorkArea(screen.getPrimaryDisplay().workArea),
     expandedMinSize: EXPANDED_MIN_SIZE,
     isExpanded: expanded,
     workArea: screen.getPrimaryDisplay().workArea,
@@ -449,6 +512,7 @@ function createMainWindow() {
   mainWindow.once("ready-to-show", () => mainWindow?.show());
   mainWindow.on("close", (event) => {
     windowSizePreferences?.flush();
+    sentinelScalePreferences?.flush();
     if (quitting) return;
     event.preventDefault();
     mainWindow?.hide();
@@ -571,17 +635,43 @@ function registerIpcHandlers() {
     const display = screen.getDisplayNearestPoint(point);
     const bounds = windowBoundsForState({
       collapsedPosition: requested,
-      collapsedSize: COLLAPSED_SIZE,
+      collapsedSize: collapsedSizeForWorkArea(display.workArea),
       expandedSize: EXPANDED_SIZE,
       isExpanded: false,
       workArea: display.workArea,
     });
-    mainWindow.setPosition(bounds.x, bounds.y, false);
+    if (GROUP_STUDIO) {
+      applyWindowResizePolicy(false, display.workArea);
+      mainWindow.setBounds(bounds, false);
+    } else mainWindow.setPosition(bounds.x, bounds.y, false);
   });
 
   ipcMain.on("desktop:end-window-drag", (event) => {
     assertMainSender(event);
     activeWindowDrag = null;
+  });
+
+  ipcMain.handle("desktop:get-sentinel-scale", (event) => {
+    assertMainSender(event);
+    return { percent: sentinelScale };
+  });
+  ipcMain.handle("desktop:adjust-sentinel-scale", (event, action) => {
+    assertMainSender(event);
+    if (event.sender !== mainWindow?.webContents || !GROUP_STUDIO || expanded || activeWindowDrag) return { percent: sentinelScale };
+    adjustSentinelScale(action);
+    return { percent: sentinelScale };
+  });
+  ipcMain.handle("desktop:sentinel-menu", (event) => {
+    assertMainSender(event);
+    if (event.sender !== mainWindow?.webContents || !GROUP_STUDIO || expanded) return;
+    Menu.buildFromTemplate([
+      { label: `值守大小 ${sentinelScale}%`, enabled: false },
+      { label: "放大", enabled: sentinelScale < 250, click: () => adjustSentinelScale("increase") },
+      { label: "缩小", enabled: sentinelScale > 60, click: () => adjustSentinelScale("decrease") },
+      { label: "恢复默认大小", click: () => adjustSentinelScale("reset") },
+      { type: "separator" },
+      { label: "打开 Group Studio", click: () => setExpanded(true) },
+    ]).popup({ window: mainWindow });
   });
 
   ipcMain.handle("desktop:get-environment", (event) => {
@@ -799,10 +889,12 @@ function registerIpcHandlers() {
       subsystemConnections.configure(hydratedData.employees || []);
       if (GROUP_STUDIO) void subsystemConnections.checkAll().catch(() => {});
       desktopEmployeeToolIds.clear();
+  desktopCalendarEmployee = null;
       desktopEmployeeMaterialContracts.clear();
       for (const employee of hydratedData.employees || []) {
         const employeeId = cleanEmployeeId(employee.id);
-        desktopEmployeeToolIds.set(employeeId, new Set((employee.tools || []).map((tool) => cleanEmployeeId(tool.id)).filter(Boolean)));
+        if(employeeId === "personal-work-assistant" && employee.access?.callable===true)desktopCalendarEmployee={id:employeeId,name:employee.name};
+        desktopEmployeeToolIds.set(employeeId, new Map((employee.tools || []).map((tool) => [cleanEmployeeId(tool.id), tool.credentialMode]).filter(([id]) => id)));
         desktopEmployeeMaterialContracts.set(employeeId, Array.isArray(employee.runtimeSkills?.materialInputContracts)
           ? employee.runtimeSkills.materialInputContracts
           : []);
@@ -853,7 +945,9 @@ function registerIpcHandlers() {
     assertMainSender(event);
     return GROUP_STUDIO ? feishuAuthorization.request(input) : { ok: false };
   });
-  registerDesktopPersonalAutomationsIpc({ipcMain,assertSender:assertMainSender,actorContext:() => ({key:activeActorKey,version:activeActorContextVersion}),isExpectedActor:isExpectedDesktopActor,desktopFetch});
+  registerDesktopPersonalAutomationsIpc({ipcMain,assertSender:assertMainSender,actorContext:() => ({key:activeActorKey,version:activeActorContextVersion}),isExpectedActor:isExpectedDesktopActor,desktopFetch,
+    workspace:personalAutomationWorkspace,
+    ensureConnection:async()=>Boolean(await desktopDeviceTools?.ensure()),deviceHeaders:()=>desktopDeviceTools?.headers() || {}});
   registerDesktopMyTasksIpc({
     actorContext: () => ({ key: activeActorKey, version: activeActorContextVersion }),
     assertSender: assertMainSender,
@@ -966,13 +1060,14 @@ function registerIpcHandlers() {
 
   ipcMain.handle("desktop:get-system-status", async (event) => {
     assertMainSender(event);
+    if (desktopLogoutInProgress) return { connected: true, authenticated: false, reasonCode: "desktop_logout_in_progress" };
+    const requestVersion = activeActorContextVersion;
     try {
-      const response = await desktopFetch("/api/me");
+      const { response, data } = await fetchDesktopIdentity("/api/me");
       const contentType = response.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) return { connected: false, authenticated: false };
-      const data = await response.json().catch(() => ({}));
+      if (desktopLogoutInProgress || requestVersion !== activeActorContextVersion) return { connected: true, authenticated: false, reasonCode: "desktop_actor_changed" };
       if (!response.ok || data.ok !== true || !data.session) {
-        await clearConversationHistoryActor();
         conversationHistoryBootstrap = null;
         activeActorProjection = null;
         setActiveActorKey("", { clearDataflowPartition: false });
@@ -1019,6 +1114,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle("desktop:open-login", async (event) => {
     assertMainSender(event);
+    if (desktopLogoutInProgress) return { opened: false, error: "desktop_logout_in_progress" };
     if (!serverUrl) {
       return {
         opened: false,
@@ -1027,6 +1123,11 @@ function registerIpcHandlers() {
     }
     openLoginWindow();
     return { opened: true, serverUrl };
+  });
+
+  ipcMain.handle("desktop:get-login-state", (event) => {
+    assertMainSender(event);
+    return { phase: loginWindow && !loginWindow.isDestroyed() ? "waiting" : "idle" };
   });
 
   ipcMain.handle("desktop:logout", async (event) => {
@@ -1086,7 +1187,7 @@ function registerIpcHandlers() {
   });
 }
 
-async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
+async function sendDesktopAssistant(event,input,{resumeDelivery=false,signal=null,onSubmittedTask=null}={}) {
     assertMainSender(event);
     const requestActorKey = activeActorKey;
     const requestActorContextVersion = activeActorContextVersion;
@@ -1119,7 +1220,7 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
     let emptyDeviceWorkspaceSelectionRef = "";
     let emptyDeviceWorkspaceInputDigest = "";
     let emptyDeviceWorkspaceExpiresAt = 0;
-    if (!materialGrant && activeActorKey && desktopSandboxDeviceSession && isManagedHttpsCenterOrigin(serverUrl)) {
+    if (!materialGrant && activeActorKey && desktopSandboxDeviceSession && isManagedLocalCenterOrigin(serverUrl)) {
       emptyDeviceWorkspaceSelectionRef = crypto.randomUUID();
       emptyDeviceWorkspaceInputDigest = planDesktopSandboxWorkspaceInputs([]).workspaceInputDigest;
       emptyDeviceWorkspaceExpiresAt = Date.now() + DESKTOP_MATERIAL_GRANT_TTL_MS;
@@ -1145,22 +1246,29 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
           }
       : null;
     const chatController = new AbortController();
+    const abortRequest=()=>chatController.abort(signal?.reason);
+    signal?.addEventListener("abort",abortRequest,{once:true});
+    if(signal?.aborted)abortRequest();
     desktopAssistantRequestControllers.add(chatController);
     let submittedTask = null;
     let taskFollowPromise = null;
     try {
-      await ensureLocalCalendar();
+      const preparationTimeout = AbortSignal.timeout(30_000);
+      const preparationSignal = AbortSignal.any([chatController.signal, preparationTimeout]);
+      const prepare = value => awaitAbortableOperation(value, preparationSignal, "desktop_assistant_preparation_canceled")
+        .catch(error => { if (preparationTimeout.aborted) throw Error("desktop_assistant_preparation_timeout"); throw error; });
+      await prepare(ensureLocalCalendar());
       if (!canContinueRequest()) throw Error("desktop_assistant_actor_changed");
-      await desktopDeviceTools?.ensure();
+      await prepare(desktopDeviceTools?.ensure());
       if (!canContinueRequest()) throw Error("desktop_assistant_actor_changed");
       if (toolConfirmation) {
-        await confirmationOutbox.remember({actorKey:requestActorKey,centerOrigin:requestCenterOrigin,employeeId,
-          sessionId:conversationHistoryBootstrap?.sessions?.[employeeId]?.sessionId,confirmationId:toolConfirmation.id});
+        await prepare(confirmationOutbox.remember({actorKey:requestActorKey,centerOrigin:requestCenterOrigin,employeeId,
+          sessionId:conversationHistoryBootstrap?.sessions?.[employeeId]?.sessionId,confirmationId:toolConfirmation.id}));
         if (!canContinueRequest()) throw Error("desktop_assistant_actor_changed");
       }
       let desktopMaterial = materialGrant?.safeContext || null;
       if (materialGrant?.bridgeItems?.length) {
-        const intakeResponse = await desktopFetch(`/api/digital-employees/${encodeURIComponent(employeeId)}/desktop-material-intakes`, {
+        const intakeResponse = await prepare(desktopFetch(`/api/digital-employees/${encodeURIComponent(employeeId)}/desktop-material-intakes`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1168,15 +1276,15 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
             manifestDigest: desktopMaterial?.manifest?.contentDigest,
             items: materialGrant.bridgeItems,
           }),
-          signal: chatController.signal,
-        });
-        const intake = await intakeResponse.json().catch(() => ({}));
+          signal: preparationSignal,
+        }));
+        const intake = await prepare(intakeResponse.json()).catch(error => { if (preparationSignal.aborted) throw error; return {}; });
         if (!intakeResponse.ok || !intake?.intakeId) {
           throw new Error(cleanMessage(intake?.error || `desktop_material_intake_http_${intakeResponse.status}`));
         }
         desktopMaterial = { ...desktopMaterial, intakeId: intake.intakeId };
       }
-      const toolCredentials = await toolCredentialsForEmployee(employeeId);
+      const toolCredentials = await prepare(toolCredentialsForEmployee(employeeId));
       const toolParameterCard = normalizeToolParameterCardInput(input?.toolParameterCard);
       let response;
       const activityParser = createAssistantActivityStreamParser((activity) => {
@@ -1187,6 +1295,7 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
       const acceptSubmittedTask = (task) => {
         if (!canContinueRequest()) return;
         submittedTask = { ...task, employeeId, streamId };
+        onSubmittedTask?.(submittedTask);
         if (toolConfirmation) void confirmationOutbox.forget({actorKey:requestActorKey,centerOrigin:requestCenterOrigin,confirmationId:toolConfirmation.id}).catch(() => {});
         if (resumeDelivery) {queueMicrotask(() => chatController.abort(Error("confirmation_delivery_received")));return;}
         taskFollowPromise ||= desktopTaskFollowService.follow({ employeeId, sender: event.sender, streamId, taskId: task.taskId, expectedActorContextVersion: requestActorContextVersion, expectedActorKey: requestActorKey });
@@ -1218,7 +1327,7 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
             workspaceInputDigest: binding.workspaceInputDigest,
           });
           deviceWorkspaceSelections.delete(deviceWorkspaceMaterial.selectionRef);
-          if (bound && isManagedHttpsCenterOrigin(serverUrl)) {
+          if (bound && isManagedLocalCenterOrigin(serverUrl)) {
             void desktopSandboxMainDispatch.claimAndExecute({
               centerOrigin: serverUrl,
               claimPath: "/api/channels/desktop/sandbox-dispatch/claim",
@@ -1273,7 +1382,7 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
       for (const item of credentialEvents.filter((eventItem) => eventItem.clear)) {
         await temporaryToolCredentials.clear({ actorKey: requestActorKey, toolId: item.toolId });
       }
-      if (taskFollowPromise) return { ...await taskFollowPromise, credentialEvents };
+      if (taskFollowPromise) return { ...await awaitAbortableOperation(taskFollowPromise,chatController.signal), credentialEvents };
       const conversationSession = conversationSessionFromSse(body);
       if (response.ok && conversationSession?.sessionId && conversationHistoryBootstrap) {
         conversationHistoryBootstrap = {
@@ -1286,10 +1395,12 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
             },
           },
         };
-        await loadConversationHistoryForEmployee(employeeId);
+        // Display-history caching must not hold a completed Center response.
+        void loadConversationHistoryForEmployee(employeeId).catch(() => {});
       }
       return { ok: response.ok, status: response.status, body, credentialEvents };
     } catch (error) {
+      if(signal?.aborted)throw error;
       if (toolConfirmation && error.terminal) await confirmationOutbox.forget({actorKey:requestActorKey,centerOrigin:requestCenterOrigin,confirmationId:toolConfirmation.id});
       if (resumeDelivery && submittedTask?.taskId && canContinueRequest()) return {ok:true,taskId:submittedTask.taskId};
       if (materialGrant && preparedMaterialGrants.get(materialGrantId) === materialGrant) materialGrant.inFlight = false;
@@ -1312,6 +1423,7 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false}={}) {
       return desktopCenterUnavailableResult(serverConnectionErrorMessage());
     } finally {
       if (emptyDeviceWorkspaceSelectionRef) deviceWorkspaceSelections.delete(emptyDeviceWorkspaceSelectionRef);
+      signal?.removeEventListener("abort",abortRequest);
       desktopAssistantRequestControllers.delete(chatController);
     }
 }
@@ -1395,11 +1507,13 @@ function installSessionRevalidationTriggers() {
 }
 
 async function revalidateDesktopSession(trigger) {
+  if (desktopLogoutInProgress) return { ok: false, error: "desktop_logout_in_progress", trigger };
   if (sessionRevalidationPromise) return sessionRevalidationPromise;
+  const requestVersion = activeActorContextVersion;
   sessionRevalidationPromise = (async () => {
     try {
-      const response = await desktopFetch("/api/auth/session/revalidate", { method: "POST" });
-      const data = await response.json().catch(() => ({}));
+      const { response, data } = await fetchDesktopIdentity("/api/auth/session/revalidate", { method: "POST" });
+      if (desktopLogoutInProgress || requestVersion !== activeActorContextVersion) return { ok: false, error: "desktop_actor_changed", trigger };
       if (response.ok && data.ok === true) {
         setActiveActorKey(data.session?.employeeId || data.session?.email || data.session?.feishuUserId || data.session?.employeeNo || activeActorKey);
         void recoverPendingConfirmations();
@@ -1409,7 +1523,6 @@ async function revalidateDesktopSession(trigger) {
       }
       if ([401, 403].includes(response.status)) {
         clearDesktopMaterialState();
-        await clearConversationHistoryActor();
         conversationHistoryBootstrap = null;
         activeActorProjection = null;
         setActiveActorKey("", { clearDataflowPartition: false });
@@ -1430,54 +1543,103 @@ async function revalidateDesktopSession(trigger) {
   return sessionRevalidationPromise;
 }
 
-async function logoutDesktopSession() {
-  await desktopDeviceTools?.stop();
-  localCalendarService?.invalidate();
-  feishuCalendarProjection.setContext(null);
-  const presence = desktopPresenceClient;
-  desktopPresenceClient = null;
-  await presence?.stop();
-  desktopTaskFollowService.abortAll();
-  abortDesktopAssistantRequests();
-  desktopSandboxMainDispatch?.cancelAndClear();
-  await desktopArtifactDeliveryService?.cleanup();
-  let serverRevoked = false;
-  try {
-    const response = await desktopFetch("/api/auth/logout", { method: "POST" });
-    serverRevoked = response.ok;
-  } catch {
-    // Local logout must still succeed when the management system is unavailable.
+async function fetchDesktopIdentity(pathname, options = {}) {
+  if (desktopLogoutInProgress) throw new Error("desktop_logout_in_progress");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  timer.unref?.();
+  const pending = (async () => {
+    const response = await desktopFetch(pathname, { ...options, signal: controller.signal });
+    const data = await response.json().catch(() => ({}));
+    return { response, data };
+  })();
+  desktopIdentityRequests.set(controller, pending);
+  try { return await pending; }
+  finally { clearTimeout(timer); desktopIdentityRequests.delete(controller); }
+}
+
+function logoutDesktopSession() {
+  if (desktopLogoutPromise) return desktopLogoutPromise;
+  try { desktopLogoutCliCleanup ||= managedLarkCli.prepareCurrentUserLogout(); } catch (error) {
+    // No active CLI identity still permits local Center logout.
+    if (error?.code !== "cli_not_connected") desktopLogoutCliCleanup ||= () => Promise.reject(new Error("cli_logout_context_unavailable"));
   }
-  await clearDataflowCredentialSession();
-  try {
-    if (serverUrl) await session.defaultSession.cookies.remove(serverUrl, "dw.sid");
-  } catch {
-    // The server response normally clears this cookie; removal is defense in depth.
-  }
-  clearDesktopMaterialState();
-  await clearConversationHistoryActor();
+  desktopLogoutInProgress = true;
+  const retiredIdentityRequests = [...desktopIdentityRequests.values()];
+  for (const controller of desktopIdentityRequests.keys()) controller.abort();
+  feishuAuthorization.clear();
+  managedLarkCli.setAuthorizationBusy(true);
+  loginWindow?.close();
   conversationHistoryBootstrap = null;
   activeActorProjection = null;
+  const priorVersion = activeActorContextVersion;
   setActiveActorKey("");
+  if (activeActorContextVersion === priorVersion) activeActorContextVersion += 1;
   desktopSandboxDeviceSession?.rotate();
   desktopEmployeeToolIds.clear();
+  desktopCalendarEmployee = null;
   desktopEmployeeMaterialContracts.clear();
-  loginWindow?.close();
   notifyDesktopSystemStatusChanged();
-  return { ok: true, serverRevoked };
+  desktopLogoutPromise = (async () => {
+    let serverRevoked = false;
+    let localSessionCleared = !serverUrl;
+    let cliCleared = !desktopLogoutCliCleanup;
+    try {
+      if (desktopLogoutCliCleanup) {
+        try {
+          const result = await desktopLogoutCliCleanup();
+          const value = result?.value;
+          cliCleared = result?.failed === false && value?.ok === true &&
+            (value.loggedOut === true || (value.loggedOut === false && ["not_configured", "not_logged_in"].includes(value.reason)));
+          if (cliCleared) desktopLogoutCliCleanup = null;
+        } catch { /* Retain the fixed old-namespace cleanup for an explicit retry. */ }
+      }
+      await Promise.allSettled(retiredIdentityRequests);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      timer.unref?.();
+      try {
+        const response = await desktopFetch("/api/auth/logout", { method: "POST", signal: controller.signal });
+        serverRevoked = response.ok;
+        localSessionCleared = serverRevoked;
+      } catch {
+        // Local identity was already revoked before remote cleanup began.
+      } finally { clearTimeout(timer); }
+      try {
+        if (serverUrl) await session.defaultSession.cookies.remove(serverUrl, "dw.sid");
+        localSessionCleared = true;
+      } catch {
+        // The server response normally clears this cookie; removal is defense in depth.
+      }
+      return localSessionCleared && cliCleared ? { ok: true, serverRevoked }
+        : { ok: false, serverRevoked, error: cliCleared ? "desktop_local_logout_cleanup_failed" : "desktop_cli_logout_cleanup_failed" };
+    } finally {
+      managedLarkCli.setAuthorizationBusy(false);
+      desktopLogoutInProgress = !localSessionCleared || !cliCleared;
+      desktopLogoutPromise = null;
+      notifyDesktopSystemStatusChanged();
+    }
+  })();
+  return desktopLogoutPromise;
 }
 
 function setActiveActorKey(value = "", { clearDataflowPartition = true } = {}) {
   const next = cleanMessage(value).toLowerCase();
+  if (next && desktopLogoutInProgress) return;
   if (activeActorKey && activeActorKey !== next) {
+    void taskDisplayCache?.clearActor({ ...taskDisplayCenterScope(), actorKey: activeActorKey }).catch(() => {});
     void confirmationOutbox?.clearActor(activeActorKey).catch(() => {});
     clearDesktopMaterialState();
-    void clearConversationHistoryActor(activeActorKey);
+    // Revoke execution identity synchronously. Optional encrypted display
+    // cleanup captures the departing actor and cannot delay this boundary.
+    void clearConversationHistoryActor(activeActorKey).catch(() => {});
   }
   const changed = activeActorKey !== next;
   if (changed) {
+    desktopCalendarEmployee=null;desktopEmployeeToolIds.clear();
+    managedLarkCli.clear();
     void desktopDeviceTools?.stop();
-    localCalendarService?.invalidate();
+    localCalendarService?.invalidate();localPersonalAutomationDispatcher?.invalidate();
     feishuCalendarProjection.setContext(null);
     subsystemConnections.clear(); feishuCliConnection.clear(); feishuAuthorization.clear();
   }
@@ -1597,7 +1759,13 @@ async function loadConversationHistoryForEmployee(employeeId = "") {
   if (!conversationDisplayCache || !activeActorKey || !employeeId) return { ok: false, status: "authentication_required" };
   if (!conversationHistoryBootstrap?.enabled) return { ok: false, status: "history_policy_unavailable" };
   const actorSubjectDigest = activeConversationActorDigest();
-  const sessionState = conversationHistoryBootstrap?.sessions?.[employeeId];
+  const historyActorKey = activeActorKey;
+  const historyActorVersion = activeActorContextVersion;
+  const historyCenterOrigin = new URL(serverUrl).origin;
+  const historyBootstrap = conversationHistoryBootstrap;
+  const isCurrentHistoryActor = () => isExpectedDesktopActor(historyActorKey, historyActorVersion) &&
+    new URL(serverUrl).origin === historyCenterOrigin && conversationHistoryBootstrap === historyBootstrap;
+  const sessionState = historyBootstrap.sessions?.[employeeId];
   if (!sessionState?.sessionId) return { ok: false, status: "no_active_session" };
   let response;
   try {
@@ -1606,11 +1774,16 @@ async function loadConversationHistoryForEmployee(employeeId = "") {
       { headers: { Accept: "application/json" } },
     );
   } catch {
-    return loadExactOfflineConversationHistory({ actorSubjectDigest, employeeId, sessionId: sessionState.sessionId });
+    if (!isCurrentHistoryActor()) return { ok: false, status: "actor_changed" };
+    const offline = await loadExactOfflineConversationHistory({ actorSubjectDigest, employeeId, sessionId: sessionState.sessionId });
+    return isCurrentHistoryActor() ? offline : { ok: false, status: "actor_changed" };
   }
+  if (!isCurrentHistoryActor()) return { ok: false, status: "actor_changed" };
   const data = await response.json().catch(() => ({}));
+  if (!isCurrentHistoryActor()) return { ok: false, status: "actor_changed" };
   if (response.status >= 500) {
-    return loadExactOfflineConversationHistory({ actorSubjectDigest, employeeId, sessionId: sessionState.sessionId });
+    const offline = await loadExactOfflineConversationHistory({ actorSubjectDigest, employeeId, sessionId: sessionState.sessionId });
+    return isCurrentHistoryActor() ? offline : { ok: false, status: "actor_changed" };
   }
   if (response.status === 404) {
     await clearConversationHistorySession(employeeId, sessionState.sessionId, actorSubjectDigest);
@@ -1629,13 +1802,16 @@ async function loadConversationHistoryForEmployee(employeeId = "") {
     return { ok: false, status: "center_tombstone" };
   }
   const stored = await conversationDisplayCache.storeProjection({ actorSubjectDigest, projection: data.history });
+  if (!isCurrentHistoryActor()) return { ok: false, status: "actor_changed" };
   return stored.status === "stored"
     ? { ok: true, status: "center", projection: stored.projection, cacheStatus: stored.status }
     : { ok: false, status: stored.status };
 }
 
 async function loadExactOfflineConversationHistory({ actorSubjectDigest, employeeId, sessionId }) {
+  if (actorSubjectDigest !== activeConversationActorDigest()) return { ok: false, status: "actor_changed" };
   const cached = await conversationDisplayCache.loadProjection({ actorSubjectDigest, employeeId, sessionId });
+  if (actorSubjectDigest !== activeConversationActorDigest()) return { ok: false, status: "actor_changed" };
   if (cached.status !== "ready") return { ok: false, status: cached.status };
   if (cached.projection?.status !== "active") {
     await clearConversationHistorySession(employeeId, sessionId, actorSubjectDigest);
@@ -2145,7 +2321,7 @@ function notifySubsystemConnectionsChanged() {
   void ensureLocalCalendar().then(service => {
     if (groupReadAssociationGeneration !== feishuCliConnection.associationGeneration()) {
       void desktopDeviceTools?.stop().then(() => desktopDeviceTools?.ensure()).catch(() => {});
-      service?.invalidate(); groupReadAssociationGeneration = feishuCliConnection.associationGeneration();
+      service?.invalidate();localPersonalAutomationDispatcher?.invalidate(); groupReadAssociationGeneration = feishuCliConnection.associationGeneration();
     }
   }).catch(() => {});
   if (!mainWindow?.webContents?.isDestroyed()) mainWindow.webContents.send("desktop:subsystem-connections-changed");
@@ -2156,44 +2332,66 @@ async function ensureLocalCalendar() {
   if (localCalendarService) return localCalendarService;
   if (localCalendarLoading) return localCalendarLoading;
   localCalendarLoading = (async () => {
-    const { createLocalReadTaskHost, digitalEmployees } = await import("./local-calendar-runtime.bundle.mjs");
     if (quitting) return null;
-    const adapters = createManagedFeishuReadAdapters({ resourcesPath: process.resourcesPath, connection: feishuCliConnection });
+    const adapters = [createManagedCliExecutionAdapter({cli:managedLarkCli,connection:feishuCliConnection})];
     const adapter = adapters[0] || null;
+    localPersonalAutomationDispatcher=createLocalPersonalAutomationDispatcher({context:calendarProjectionContext,request:desktopFetch,
+      workspace:personalAutomationWorkspace,
+      ensureConnection:async()=>{if(!await desktopDeviceTools?.ensure())throw Error("personal_dispatch_failed");},
+      headers:()=>desktopDeviceTools?.headers() || {},onDiagnostic:recordDeviceReadDiagnostic});
     const service = createLocalCalendarService({
       databasePath: path.join(app.getPath("userData"), "local-calendar-rules.v1.sqlite"),
-      createHost: createLocalReadTaskHost, employee: digitalEmployees.find(item => item.id === "personal-work-assistant"),
-      adapter, connection: feishuCliConnection, context: calendarProjectionContext, projection: feishuCalendarProjection,
+      employee:()=>desktopEmployeeToolIds.get("personal-work-assistant")?.has("device-cli")?desktopCalendarEmployee:null,
+      submitInstruction:submitLocalAssistantInstruction, connection: feishuCliConnection, context: calendarProjectionContext, projection: feishuCalendarProjection,
+      onClockTick:()=>localPersonalAutomationDispatcher?.tick() || Promise.resolve(),
       notify: () => { if (!mainWindow?.webContents?.isDestroyed()) mainWindow.webContents.send("desktop:calendar-changed"); },
     });
     localCalendarService = service;
     if (adapter && !desktopDeviceTools) desktopDeviceTools = createDesktopDeviceTools({
       context: calendarProjectionContext,
       available: async () => {
-        if (quitting || !activeActorKey || !isManagedHttpsCenterOrigin(serverUrl)) return false;
+        if (quitting || !activeActorKey || !isManagedLocalCenterOrigin(serverUrl)) return false;
         // Restore an existing association and refresh its short-lived identity
         // proof before deciding whether this Device can expose its Tool.
-        await feishuCliConnection.check();
-        return (await feishuCliConnection.status()).state === "authenticated";
+        return true;
       },
       createAdapters: () => adapters, request: desktopFetch,
       onDiagnostic: recordDeviceReadDiagnostic,
-      onCompleted: (context, value) => { feishuCalendarProjection.setContext(context); feishuCalendarProjection.accept(context, value); },
-      onFailed: (context, claim) => { feishuCalendarProjection.setContext(context); feishuCalendarProjection.failed(context, claim); },
+      onCompleted: (current,acknowledged) => {
+        if(retiredLocalAssistantTasks.has(acknowledged.claim?.taskId))return;
+        feishuCalendarProjection.setContext(current);feishuCalendarProjection.acceptOfficial(current,acknowledged);
+        if(acknowledged.claim?.input?.mode==="execute" && acknowledged.claim.input.operation?.domain==="calendar")
+          recordDeviceReadDiagnostic({stage:"calendar_projection",code:feishuCalendarProjection.observation()});
+      },
+      onFailed: () => {},
     });
     service.start(); return service;
   })().finally(() => { localCalendarLoading = null; });
   return localCalendarLoading;
 }
 
+async function submitLocalAssistantInstruction({signal,...input}) {
+  const sender=(mainWindow||cockpitWindow)?.webContents;
+  if(!sender || sender.isDestroyed())throw Error("desktop_assistant_unavailable");
+  const actorKey=activeActorKey,version=activeActorContextVersion;
+  let taskId=null;
+  const cancel=()=>{if(taskId){retiredLocalAssistantTasks.add(taskId);feishuCalendarProjection.retireTask(taskId);}if(taskId && isExpectedDesktopActor(actorKey,version))void desktopMyTasksService.cancel({employeeId:input.employeeId,taskId,expectedActorKey:actorKey,expectedActorContextVersion:version}).catch(()=>{});};
+  signal.addEventListener("abort",cancel,{once:true});
+  try{return await sendDesktopAssistant({sender},input,{signal,onSubmittedTask:task=>{taskId=task.taskId;if(signal.aborted)cancel();}});}
+  finally{signal.removeEventListener("abort",cancel);if(taskId)feishuCalendarProjection.retireTask(taskId);}
+}
+
 // Bounded local operational evidence only: no identity, arguments, results,
 // vendor messages or task references enter this file.
 function recordDeviceReadDiagnostic({ stage, code = "" } = {}) {
   const stages = ["execution_started", "authority", "pre_identity", "helper", "post_identity", "identity_completed",
-    "execution_failed", "execution_finished", "result_started", "result_finished", "transport_failed"];
+    "execution_failed", "execution_finished", "result_started", "result_finished", "transport_failed", "calendar_projection", "personal_dispatch"];
   const codes = ["", "allowed", "blocked", "transport_failed", "completed", "failed", "canceled",
-    "device_read_canceled", "device_read_failed", "device_read_authority_unavailable", "device_read_authority_changed",
-    "device_read_claim_expired", "feishu_read_identity_unavailable", "feishu_read_unavailable", "feishu_read_helper_integrity_invalid"];
+    "device_execution_canceled", "device_execution_failed", "device_execution_authority_unavailable", "device_execution_authority_changed",
+    "device_execution_claim_expired", "cli_not_connected", "cli_authorization_required", "cli_unavailable",
+    "calendar_query_unrecognized", "calendar_query_partial", "calendar_query_complete", "calendar_query_failed", "calendar_primary_identified",
+    "personal_dispatch_submitted", "personal_dispatch_not_due", "personal_dispatch_failed", "personal_dispatch_busy", "personal_dispatch_exhausted",
+    "personal_dispatch_device_unavailable", "personal_dispatch_authorization_changed", "personal_dispatch_revision_conflict"];
   if (!stages.includes(stage) || !codes.includes(code)) return;
   deviceReadDiagnostics.push({ at: new Date().toISOString(), stage, code });
   if (deviceReadDiagnostics.length > 32) deviceReadDiagnostics.shift();
@@ -2212,7 +2410,9 @@ async function restoreCalendarDisplay() {
   if (binding.generation !== feishuCliConnection.associationGeneration()) return;
   const current = calendarProjectionContext();
   feishuCalendarProjection.setContext(current);
-  const saved = feishuCalendarCache.read({...current,...binding});
+  const saved = await feishuCalendarCache.read({...current,...binding});
+  if (!isExpectedDesktopActor(current.actorKey,current.actorVersion) || current.center !== serverUrl ||
+    current.associationGeneration !== feishuCliConnection.associationGeneration()) return;
   if (saved) feishuCalendarProjection.restore(current,saved);
 }
 
@@ -2221,15 +2421,21 @@ function calendarProjectionContext() {
     associationGeneration: feishuCliConnection.associationGeneration() };
 }
 
+function taskDisplayCenterScope() {
+  const policy = conversationHistoryBootstrap?.policy || conversationHistorySafetyCeiling || {};
+  return { center: serverUrl, centerInstanceId: policy.centerInstanceId || "", tenantScope: policy.tenantScope || "" };
+}
+
 function desktopToolIsAvailable(toolId = "") {
   return [...desktopEmployeeToolIds.values()].some((toolIds) => toolIds.has(toolId));
 }
 
 async function toolCredentialsForEmployee(employeeId = "") {
   if (!credentialTransportAllowed()) return [];
-  const toolIds = desktopEmployeeToolIds.get(cleanEmployeeId(employeeId)) || new Set();
+  const toolIds = desktopEmployeeToolIds.get(cleanEmployeeId(employeeId)) || new Map();
   const credentials = [];
-  for (const toolId of toolIds) {
+  for (const [toolId, credentialMode] of toolIds) {
+    if (credentialMode !== "current_user_bearer") continue;
     const authorization = await temporaryToolCredentials.authorizationFor({ actorKey: activeActorKey, toolId });
     if (authorization) credentials.push({ toolId, authorization });
   }
@@ -2301,11 +2507,7 @@ function credentialTransportAllowed() {
 }
 
 function safeStorageEncryption() {
-  return {
-    isAvailable: () => safeStorage.isEncryptionAvailable(),
-    encrypt: (value) => safeStorage.encryptString(String(value || "")).toString("base64"),
-    decrypt: (value) => safeStorage.decryptString(Buffer.from(String(value || ""), "base64")),
-  };
+  return createAsyncSafeStorageEncryption(safeStorage);
 }
 
 function credentialEventsFromSse(body = "") {
@@ -2428,13 +2630,9 @@ async function prepareDesktopMaterialSelection({ files = [], employeeId = "", ma
   return { prepared, bridge };
 }
 
-function isManagedHttpsCenterOrigin(value = "") {
-  try {
-    const origin = new URL(String(value || ""));
-    return origin.protocol === "https:" && !origin.username && !origin.password && origin.pathname === "/" && !origin.search && !origin.hash;
-  } catch {
-    return false;
-  }
+function isManagedLocalCenterOrigin(value = "") {
+  const origin = localCenterUrl(value);
+  return Boolean(origin) && origin === serverUrl;
 }
 
 // Called only by the Electron-main dispatch composition after a later
@@ -2491,6 +2689,7 @@ async function assertAuthorizedMaterialFilesUnchanged(files = []) {
 }
 
 function openLoginWindow() {
+  if (desktopLogoutInProgress) return;
   if (loginWindow && !loginWindow.isDestroyed()) {
     loginWindow.focus();
     return;
@@ -2508,19 +2707,31 @@ function openLoginWindow() {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false },
   });
   secureWebContents(loginWindow.webContents, [allowedOrigin, ...FORTRESS_LOGIN_ALLOWED_ORIGINS]);
-  loginWindow.once("ready-to-show", () => loginWindow?.show());
+  const attemptWindow = loginWindow;
+  let loginCompleted = false;
+  let checkingLogin = false;
+  notifyDesktopLoginState({ phase: "waiting" });
+  loginWindow.once("ready-to-show", () => {
+    if (loginWindow === attemptWindow && !attemptWindow.isDestroyed()) attemptWindow.show();
+  });
   const completeLoginIfAuthenticated = async () => {
+    if (desktopLogoutInProgress || loginWindow !== attemptWindow || checkingLogin || loginCompleted) return false;
+    checkingLogin = true;
     try {
-      const response = await desktopFetch("/api/me");
-      const data = await response.json().catch(() => ({}));
+      const { response, data } = await fetchDesktopIdentity("/api/me");
+      if (desktopLogoutInProgress || loginWindow !== attemptWindow) return false;
       if (!response.ok || data.ok !== true || !data.session) return false;
+      loginCompleted = true;
+      notifyDesktopLoginState({ phase: "restoring" });
       notifyDesktopSystemStatusChanged();
       mainWindow?.show();
       mainWindow?.focus();
-      loginWindow?.close();
+      attemptWindow.close();
       return true;
     } catch {
       return false;
+    } finally {
+      checkingLogin = false;
     }
   };
   const checkLoginCompletion = async (_event, destination) => {
@@ -2534,29 +2745,39 @@ function openLoginWindow() {
   };
   loginWindow.webContents.on("did-navigate", checkLoginCompletion);
   loginWindow.webContents.on("did-redirect-navigation", checkLoginCompletion);
-  loginStatusTimer = setInterval(() => {
+  const attemptTimer = setInterval(() => {
     void completeLoginIfAuthenticated();
   }, 1200);
+  loginStatusTimer = attemptTimer;
   loginWindow.webContents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
-    if (!isMainFrame || code === -3) return;
+    if (!isMainFrame || code === -3 || loginWindow !== attemptWindow || attemptWindow.isDestroyed()) return;
+    notifyDesktopLoginState({ phase: "idle", error: "企业认证页加载失败，请检查管理系统或公司网络后重试" });
     mainWindow?.webContents.send("desktop:login-error", {
       message: "企业认证页加载失败，请检查管理系统或公司网络后重试",
     });
-    loginWindow?.close();
+    attemptWindow.close();
   });
   loginWindow.on("closed", () => {
-    if (loginStatusTimer) clearInterval(loginStatusTimer);
-    loginStatusTimer = null;
-    loginWindow = null;
+    clearInterval(attemptTimer);
+    if (loginStatusTimer === attemptTimer) loginStatusTimer = null;
+    if (loginWindow === attemptWindow) loginWindow = null;
+    if (!loginCompleted) notifyDesktopLoginState({ phase: "idle" });
     notifyDesktopSystemStatusChanged();
   });
   loginWindow.loadURL(loginUrl.toString()).catch(() => {
-    if (!loginWindow || loginWindow.isDestroyed()) return;
+    if (loginWindow !== attemptWindow || attemptWindow.isDestroyed()) return;
+    notifyDesktopLoginState({ phase: "idle", error: "无法连接企业认证入口，请检查管理系统或公司网络后重试" });
     mainWindow?.webContents.send("desktop:login-error", {
       message: "无法连接企业认证入口，请检查管理系统或公司网络后重试",
     });
-    loginWindow.close();
+    attemptWindow.close();
   });
+}
+
+function notifyDesktopLoginState(state) {
+  for (const window of [mainWindow, cockpitWindow]) {
+    if (window && !window.isDestroyed()) window.webContents.send("desktop:login-state-changed", state);
+  }
 }
 
 function secureWebContents(webContents, allowedDestinations) {
@@ -2864,14 +3085,34 @@ function setExpanded(nextExpanded) {
   }
 }
 
-function applyWindowResizePolicy(isExpanded) {
+function collapsedSizeForWorkArea(workArea) {
+  return GROUP_STUDIO ? sentinelSizeForWorkArea(sentinelScale, workArea) : COLLAPSED_SIZE;
+}
+
+function adjustSentinelScale(action) {
+  if (!GROUP_STUDIO || expanded || !mainWindow || mainWindow.isDestroyed() || activeWindowDrag) return;
+  const next = nextSentinelScale(sentinelScale, action);
+  if (next === sentinelScale) return;
+  const oldBounds = mainWindow.getBounds();
+  const display = screen.getDisplayMatching(oldBounds);
+  sentinelScale = next;
+  const size = collapsedSizeForWorkArea(display.workArea);
+  collapsedWindowPosition = { x: oldBounds.x + Math.round((oldBounds.width - size.width) / 2),
+    y: oldBounds.y + Math.round((oldBounds.height - size.height) / 2) };
+  applyWindowResizePolicy(false);
+  anchorWindow(false);
+  sentinelScalePreferences?.remember(sentinelScale);
+  mainWindow.webContents.send("desktop:window-state", { expanded });
+}
+
+function applyWindowResizePolicy(isExpanded, targetWorkArea = null) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const display = screen.getDisplayMatching(mainWindow.getBounds());
   const policy = windowResizePolicyForState({
-    collapsedSize: COLLAPSED_SIZE,
+    collapsedSize: collapsedSizeForWorkArea(targetWorkArea || display.workArea),
     expandedMinSize: EXPANDED_MIN_SIZE,
     isExpanded,
-    workArea: display.workArea,
+    workArea: targetWorkArea || display.workArea,
   });
   mainWindow.setResizable(policy.resizable);
   if (isExpanded) {
@@ -2887,13 +3128,13 @@ function anchorWindow(isExpanded) {
   if (!mainWindow) return;
   const display = collapsedWindowPosition
     ? screen.getDisplayNearestPoint({
-        x: collapsedWindowPosition.x + Math.round(COLLAPSED_SIZE.width / 2),
-        y: collapsedWindowPosition.y + Math.round(COLLAPSED_SIZE.height / 2),
+        x: collapsedWindowPosition.x + Math.round((mainWindow?.getBounds().width || COLLAPSED_SIZE.width) / 2),
+        y: collapsedWindowPosition.y + Math.round((mainWindow?.getBounds().height || COLLAPSED_SIZE.height) / 2),
       })
     : screen.getPrimaryDisplay();
   const bounds = windowBoundsForState({
     collapsedPosition: collapsedWindowPosition,
-    collapsedSize: COLLAPSED_SIZE,
+    collapsedSize: collapsedSizeForWorkArea(display.workArea),
     expandedSize: expandedSizeForWorkArea(display.workArea),
     isExpanded,
     workArea: display.workArea,
@@ -2903,7 +3144,7 @@ function anchorWindow(isExpanded) {
 }
 
 function currentWindowBounds() {
-  const size = expanded ? expandedWindowSize : COLLAPSED_SIZE;
+  const size = expanded ? expandedWindowSize : collapsedSizeForWorkArea(screen.getPrimaryDisplay().workArea);
   return { width: size.width, height: size.height };
 }
 

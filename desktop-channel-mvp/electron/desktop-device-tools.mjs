@@ -1,8 +1,8 @@
-import { createDeviceReadClient } from "./device-read-client.mjs";
+import { createDeviceExecutionClient } from "./device-execution-client.mjs";
 
 // Main owns one current-identity client. No credentials, business queue or IPC.
 export function createDesktopDeviceTools({ context, available, createAdapters, request,
-  onCompleted, onFailed, onDiagnostic, createClient = createDeviceReadClient } = {}) {
+  onCompleted, onFailed, onDiagnostic, createClient = createDeviceExecutionClient } = {}) {
   let active = null, generation = 0, starting = null;
   const same = value => JSON.stringify(value) === JSON.stringify(context());
   async function stop() {

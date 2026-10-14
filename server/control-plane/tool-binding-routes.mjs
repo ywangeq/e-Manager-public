@@ -1,4 +1,5 @@
 import { resolveToolAuthorizationPolicy } from "../agent-runtime/tool-authorization-policy.mjs";
+import { isDefaultReadOperationGroup } from "../../src/lib/toolOperationDefaults.js";
 import {
   canonicalEnterpriseToolId,
   DEFAULT_FEISHU_TOOL_ID,
@@ -603,7 +604,7 @@ function normalizeOperationPolicy(input = {}, tool = {}) {
     .map((operation) => cleanShortText(operation?.id))
     .filter(Boolean));
   const defaults = groups
-    .filter((group) => group.defaultEnabled)
+    .filter(isDefaultReadOperationGroup)
     .flatMap((group) => group.operations || [])
     .map((operation) => cleanShortText(operation?.id))
     .filter(Boolean);
@@ -809,7 +810,7 @@ function cleanShortText(value = "") {
 
 function normalizeCredentialMode(value = "") {
   const mode = cleanShortText(value).replaceAll("-", "_");
-  return ["current_user_bearer", "center_current_user_lease", "device_session_refresh", "employee_app_lease", "device_local_cli"].includes(mode) ? mode : "";
+  return ["current_user_bearer", "center_current_user_lease", "device_session_refresh", "employee_app_lease", "device_local_cli", "device_local_current_user"].includes(mode) ? mode : "";
 }
 
 function hasUnsafeText(values = []) {

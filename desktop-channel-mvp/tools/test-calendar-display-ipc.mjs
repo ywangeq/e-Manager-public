@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {validFeishuCalendarUrl} from '../shared/feishu-calendar-read-contract.mjs';
+import {validFeishuCalendarUrl} from '../shared/calendar-cache-contract.mjs';
 const source=fs.readFileSync(new URL('../electron/main.mjs',import.meta.url),'utf8');
 const section=source.slice(source.indexOf('  ipcMain.handle("desktop:calendar-snapshot"'),source.indexOf('  registerLocalCalendarIpc('));
 const handlers=new Map();

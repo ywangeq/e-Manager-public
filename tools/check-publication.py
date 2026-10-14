@@ -52,6 +52,8 @@ if args.tree:
     files = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', '-z', args.tree], cwd=root).decode().split('\0')
 else:
     files = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=root).decode().split('\0')
+if not args.tree:
+    files = [name for name in files if name and (root / name).is_file()]
 for name in filter(None, files):
     content = subprocess.check_output(['git', 'show', f'{args.tree}:{name}'], cwd=root) if args.tree else (root / name).read_bytes()
     check(name, content)

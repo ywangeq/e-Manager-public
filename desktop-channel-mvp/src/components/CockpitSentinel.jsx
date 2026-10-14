@@ -19,15 +19,20 @@ export function CockpitSentinel({ authenticated, taskPhase, tasks, sources, onOp
     engine.current = createCockpitCore(canvas.current, report => {
       if (report.renderer && canvas.current) canvas.current.dataset.particleRenderer=report.renderer;
       if (report.waking !== undefined && canvas.current) canvas.current.dataset.waking=String(report.waking);
-    }, createCockpitParticleRenderer);
+      if (report.particleCount !== undefined && canvas.current) canvas.current.dataset.particleCount=String(report.particleCount);
+      if (report.pointScale !== undefined && canvas.current) canvas.current.dataset.pointScale=String(report.pointScale);
+    }, createCockpitParticleRenderer, { scalable: compact });
+    const stage = canvas.current?.parentElement;
+    stage?.addEventListener("wheel", resizeByWheel, { passive: false });
     return () => {
+      stage?.removeEventListener("wheel", resizeByWheel);
       engine.current.destroy();
       engine.current = null;
       if (drag.current) desktopApi?.endWindowDrag?.();
     };
   }, []);
   useEffect(() => {
-    engine.current.configure({ activity: visualActivity, voice: "off", audioLevel: 0, paused, palette: "blue", material: "gpu", stateColors: true, orbitThickness: .1, orbitExpansion: true, radiusLimit: 202.8 });
+    engine.current.configure({ activity: visualActivity, voice: "off", audioLevel: 0, paused, palette: "blue", material: "gpu", stateColors: true, orbitThickness: .1, orbitExpansion: true, radiusLimit: compact ? Infinity : 202.8 });
     const ready = !["waiting","loading","unavailable"].includes(visualActivity);
     if (!authenticated) hasWoken.current=false;
     if (ready && !paused && !hasWoken.current) {
@@ -35,7 +40,7 @@ export function CockpitSentinel({ authenticated, taskPhase, tasks, sources, onOp
       currentEngine.wake();
       queueMicrotask(() => { if (engine.current === currentEngine) hasWoken.current=true; });
     }
-  }, [visualActivity, paused, blue, authenticated, hasWoken]);
+  }, [visualActivity, paused, blue, authenticated, hasWoken, compact]);
 
   function wake() {
     if (paused) return;
@@ -64,6 +69,17 @@ export function CockpitSentinel({ authenticated, taskPhase, tasks, sources, onOp
     desktopApi.endWindowDrag?.();
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
+  function resizeByWheel(event) {
+    if (!compact || !desktopApi?.adjustSentinelScale || drag.current || event.deltaY === 0) return;
+    event.preventDefault();
+    desktopApi.adjustSentinelScale(event.deltaY < 0 ? "increase" : "decrease");
+  }
+  function resizeByKey(event) {
+    event.currentTarget.removeAttribute("data-pointer-focus");
+    if (!compact || !desktopApi?.adjustSentinelScale) return;
+    const action = { "+": "increase", "=": "increase", "-": "decrease", "0": "reset" }[event.key];
+    if (action) { event.preventDefault(); desktopApi.adjustSentinelScale(action); }
+  }
   function activate(event) {
     if (suppressClick.current && event.detail !== 0) { suppressClick.current = false; return; }
     if (onOpen && event.detail === 0) { onOpen(); return; }
@@ -71,7 +87,7 @@ export function CockpitSentinel({ authenticated, taskPhase, tasks, sources, onOp
   }
 
   return <section className="cockpit-sentinel" aria-label="驾驶舱动态核心" style={{ "--sentinel-color": state.color.join(",") }}>
-    <button type="button" className={`cockpit-sentinel-stage${desktopApi ? " is-draggable" : ""}`} onClick={activate} onDoubleClick={() => { if (!suppressClick.current) onOpen?.(); }} onPointerDown={beginDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag} onBlur={event => event.currentTarget.removeAttribute("data-pointer-focus")} onKeyDown={event => event.currentTarget.removeAttribute("data-pointer-focus")} aria-label={onOpen ? "桌面值守，双击打开驾驶舱" : "值守"} disabled={paused && !onOpen}>
+    <button type="button" className={`cockpit-sentinel-stage${desktopApi ? " is-draggable" : ""}`} onClick={activate} onDoubleClick={() => { if (!suppressClick.current) onOpen?.(); }} onPointerDown={beginDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag} onBlur={event => event.currentTarget.removeAttribute("data-pointer-focus")} onKeyDown={resizeByKey} onContextMenu={event => { if (compact && desktopApi?.openSentinelMenu) { event.preventDefault(); desktopApi.openSentinelMenu(); } }} aria-label={onOpen ? "桌面值守，双击打开驾驶舱，滚轮缩放，右键调整大小" : "值守"} disabled={paused && !onOpen}>
       <canvas ref={canvas} aria-hidden="true" />
     </button>
     {!compact && <div className="cockpit-sentinel-caption">

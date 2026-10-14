@@ -29,14 +29,16 @@ const deviceStopped = new Promise(resolve => { releaseDeviceStop = resolve; });
 const deviceTools = { stop: () => { deviceStopCalls++; return deviceStopped; } };
 const noop = () => {};
 let preferenceFlushes = 0;
+let sentinelPreferenceFlushes = 0;
 const context = vm.createContext({
   quitting: false, expanded: true, desktopPresenceClient: client, sessionRevalidateTimer: null,
-  localCalendarService: calendar, desktopDeviceTools: deviceTools,
+  localCalendarService: calendar, localPersonalAutomationDispatcher:null, desktopDeviceTools: deviceTools,
   releaseUpdateService: null, releaseUpdateSignalClient: null, desktopSandboxMainDispatch: null,
   desktopArtifactDeliveryService: null, clearInterval: noop, assertMainSender: noop,
   removeManagedCenterCertificateTrust: () => { cleanupCalls++; }, disposeDataflowCredentialRuntime: noop,
   desktopTaskFollowService: { abortAll: noop }, abortDesktopAssistantRequests: noop,
   windowSizePreferences: { flush: () => { preferenceFlushes++; } }, rememberExpandedWindowSize: noop, windowAlwaysOnTopForState: () => true,
+  sentinelScalePreferences: { flush: () => { sentinelPreferenceFlushes++; } },
   applyWindowResizePolicy: noop, anchorWindow: noop, setTimeout: fn => { fn(); },
   mainWindow: { hide: () => { hidden++; }, isVisible: () => true, isDestroyed: () => false,
     setAlwaysOnTop: noop, showInactive: noop, webContents: {send:noop,invalidate:noop} },
@@ -54,6 +56,7 @@ assert.equal(stopCalls, 0, "collapse/hide/window close must preserve presence");
 assert.equal(calendarStopCalls, 0, "collapse/hide/window close must preserve local schedule");
 assert.equal(deviceStopCalls, 0, "collapse/hide/window close must preserve Device Tool client");
 assert.equal(preferenceFlushes, 1, "window close flushes pending size");
+assert.equal(sentinelPreferenceFlushes, 1, "window close flushes pending sentinel zoom");
 assert.equal(context.desktopPresenceClient, client);
 beforeQuit({preventDefault:()=>{prevented++;}});
 assert.equal(stopCalls, 1); assert.equal(prevented, 2); assert.equal(context.quitting, true);
@@ -63,6 +66,7 @@ assert.equal(calendarStopCalls, 1);
 assert.equal(deviceStopCalls, 1);
 assert.equal(quitCalls, 0, "quit must wait for presence revocation");
 assert.equal(preferenceFlushes, 2, "quit flushes size before async presence cleanup");
+assert.equal(sentinelPreferenceFlushes, 2, "quit flushes zoom before async presence cleanup");
 assert.equal(cleanupCalls, 0, "session cleanup must not race revocation");
 releaseStop(); await new Promise(resolve => setImmediate(resolve));
 assert.equal(quitCalls, 0, "quit must also wait for local calendar shutdown");

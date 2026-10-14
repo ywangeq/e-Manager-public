@@ -1,10 +1,5 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import path from "node:path";
-import os from "node:os";
-import { inspectFeishuSetup, installFeishuCli, createFeishuApp } from "./desktop-feishu-setup.mjs";
-import { FEISHU_READ_PERMISSIONS } from "../shared/feishu-authorization-scopes.mjs";
-import { feishuCliExecutable, runFeishuCliResult } from "./desktop-feishu-cli-connection.mjs";
+import { inspectFeishuSetup } from "./desktop-feishu-setup.mjs";
+import { FEISHU_PERMISSIONS, FEISHU_BATCH_EXCLUDED_SCOPES } from "../shared/feishu-authorization-scopes.mjs";
 
 export function validFeishuVerificationUrl(value) {
   try {
@@ -29,9 +24,35 @@ export function feishuMissingScopes(result, requested) {
   return null;
 }
 
+// Scope diagnostics are display evidence, never an operation authorization gate.
+export function projectFeishuPermissions({ auth, app, associated, now = Date.now() }) {
+  const list = app?.value?.userScopes;
+  const scopes = !app?.failed && (Array.isArray(list) && list.every(scope => typeof scope === "string" && /^[a-zA-Z0-9_:.-]{1,150}$/.test(scope))
+    ? list : list === null && app?.value?.count === 0 ? [] : null);
+  const available = scopes ? new Set(scopes) : null;
+  const user = auth?.value?.identities?.user;
+  const verified = !auth?.failed && auth?.value?.verified === true && user?.verified === true && user.tokenStatus === "valid"
+    && !["missing", "error", "verify_failed"].includes(user.status)
+    && (!user.expiresAt || Date.parse(user.expiresAt) > now);
+  const missing = !auth?.failed && !["error", "verify_failed"].includes(user?.status) && (user?.status === "missing" || ["expired", "missing"].includes(user?.tokenStatus));
+  const granted = new Set(verified && typeof user.scope === "string" ? user.scope.split(/\s+/).filter(Boolean) : []);
+  return { phase: available && (verified || missing) ? "ready" : "unavailable", items: FEISHU_PERMISSIONS.map(item => {
+    const scopeStates = item.scopes.map(scope => ({ scope, appState: available ? available.has(scope) ? "enabled" : "not_enabled" : "unknown",
+      userState: granted.has(scope) ? associated ? "granted" : "cli_granted" : verified || missing ? "needs_authorization" : "unknown" }));
+    const grantedCount = scopeStates.filter(scope => ["granted", "cli_granted"].includes(scope.userState)).length;
+    const appEnabledCount = scopeStates.filter(scope => scope.appState === "enabled").length;
+    const missingAppCount = scopeStates.filter(scope => scope.appState === "not_enabled").length;
+    const unknownCount = scopeStates.filter(scope => scope.appState === "unknown" || scope.userState === "unknown").length;
+    const state = grantedCount === scopeStates.length ? associated ? "granted" : "cli_granted"
+      : grantedCount > 0 || appEnabledCount > 0 && appEnabledCount < scopeStates.length ? "partial"
+      : !available || !verified && !missing ? "unknown" : appEnabledCount === scopeStates.length ? "needs_authorization" : "needs_app_permission";
+    return { ...item, state, scopeStates, grantedCount, appEnabledCount, missingAppCount, unknownCount, totalCount: scopeStates.length };
+  }) };
+}
+
 // Device code and CLI completion identities never leave this main-process service.
 export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor, connection,
-  run = runFeishuCliResult, install = installFeishuCli, configure = createFeishuApp, qr = createFeishuQr, openExternal, now = () => Date.now() }) {
+  run, install, configure, qr, openExternal, now = () => Date.now(), onAuthorizationChange = () => {} }) {
   let session = null;
   let sequence = 0;
   let inspecting = null;
@@ -41,6 +62,7 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
     sequence++;
     session?.controller.abort();
     session = null;
+    onAuthorizationChange(false);
   }
   function clear() { cancel(); setup = { cli: "unknown", app: "unknown" }; permissions = { phase: "unknown", items: [] }; inspecting = null; }
   function current(item) {
@@ -49,11 +71,12 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
   }
   function snapshot() {
     if (session && !isExpectedActor(session.actor.key, session.actor.version)) clear();
-    if (session?.phase === "waiting" && now() >= session.expiresAt) {
-      session.controller.abort(); session.phase = "expired"; session.deviceCode = ""; session.url = ""; session.qr = "";
+    if (["waiting", "configuring_browser"].includes(session?.phase) && now() >= session.expiresAt) {
+      const phase = session.phase === "waiting" ? "expired" : "setup_expired";
+      session.controller.abort(); session.phase = phase; session.deviceCode = ""; session.url = ""; session.qr = "";
     }
-    return { ok: true, phase: session?.phase || "idle", expiresAt: session?.phase === "waiting" ? session.expiresAt : null,
-      verificationUrl: ["waiting", "configuring_browser"].includes(session?.phase) ? session.url : "", qrImage: session?.phase === "waiting" ? session.qr : "",
+    return { ok: true, phase: session?.phase || "idle", expiresAt: ["waiting", "configuring_browser"].includes(session?.phase) ? session.expiresAt : null,
+      verificationUrl: ["waiting", "configuring_browser"].includes(session?.phase) ? session.url : "", qrImage: ["waiting", "configuring_browser"].includes(session?.phase) ? session.qr : "",
       setup, permissions, retainedScopeCount: session?.retainedScopeCount || 0, requested: session?.requested || [] };
   }
   async function inspect() {
@@ -65,20 +88,18 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
         if (revision !== sequence || !isExpectedActor(actor.key, actor.version)) return;
         setup = detected;
         if (setup.cli === "missing") { permissions = { phase: "cli_missing", items: [] }; return; }
-        await connection.check?.();
+        let associationCheckFailed = false;
+        try { await connection.check?.(); } catch { associationCheckFailed = true; }
         if (revision !== sequence || !isExpectedActor(actor.key, actor.version)) return;
-        const [auth, app] = await Promise.all([
+        const diagnostics = await Promise.allSettled([
           run(["auth", "status", "--json", "--verify"]), run(["auth", "scopes", "--json"]),
         ]);
+        const [auth, app] = diagnostics.map(result => result.status === "fulfilled" ? result.value : { failed: true, value: {} });
         if (revision !== sequence || !isExpectedActor(actor.key, actor.version)) return;
-        const granted = new Set(String(auth.value.identities?.user?.scope || "").split(/\s+/));
-        const available = !app.failed && Array.isArray(app.value.userScopes) ? new Set(app.value.userScopes) : null;
-        const associated = (await connection.status()).state === "authenticated";
-        permissions = { phase: app.failed || !available ? "unavailable" : "ready", items: FEISHU_READ_PERMISSIONS.map(item => ({
-          ...item, state: auth.value.verified === true && auth.value.identities?.user?.verified === true && auth.value.identities?.user?.tokenStatus === "valid"
-            && (!auth.value.identities.user.expiresAt || Date.parse(auth.value.identities.user.expiresAt) > now()) && (item.scopes || [item.scope]).every(scope => granted.has(scope))
-            ? associated ? "granted" : "cli_granted" : available ? (item.scopes || [item.scope]).every(scope => available.has(scope)) ? "needs_authorization" : "needs_app_permission" : "unknown",
-        })) };
+        let associated = false;
+        try { associated = !associationCheckFailed && (await connection.status()).state === "authenticated"; } catch { /* Keep independently verified CLI scopes visible. */ }
+        if (revision !== sequence || !isExpectedActor(actor.key, actor.version)) return;
+        permissions = projectFeishuPermissions({ auth, app, associated, now: now() });
       } catch (error) {
         if (revision === sequence && isExpectedActor(actor.key, actor.version)) permissions = {
           phase: error.code === "feishu_cli_missing" ? "cli_missing" : "unavailable", items: [],
@@ -90,8 +111,9 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
   }
   async function begin(ids, frozenScopes = null) {
     cancel();
+    onAuthorizationChange(true);
     const actor = actorContext();
-    const requested = FEISHU_READ_PERMISSIONS.filter(item => ids.includes(item.id));
+    const requested = FEISHU_PERMISSIONS.filter(item => ids.includes(item.id));
     const item = { actor, requested: requested.map(entry => entry.id), controller: new AbortController(), phase: "starting" };
     session = item;
     try {
@@ -102,9 +124,14 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
       const auth = await run(["auth", "status", "--json", "--verify"], { signal: item.controller.signal });
       if (!current(item)) return;
       const user = auth.value.identities?.user;
-      const previousScopes = typeof user?.scope === "string" ? user.scope.split(/\s+/).filter(Boolean) : [];
+      if (auth.failed || !user || ["error", "verify_failed"].includes(user.status)) {
+        item.phase = "existing_login_unverified"; return;
+      }
+      const needsReauthorization = user.status === "missing" || ["expired", "missing"].includes(user.tokenStatus);
+      if (!user.openId && !needsReauthorization) { item.phase = "existing_login_unverified"; return; }
+      const previousScopes = !needsReauthorization && typeof user?.scope === "string" ? user.scope.split(/\s+/).filter(Boolean) : [];
       const hasLogin = Boolean(user?.openId);
-      if (hasLogin) {
+      if (hasLogin && !needsReauthorization) {
         await connection.check?.(undefined, { signal: item.controller.signal });
         if (!current(item)) return;
         if (auth.failed || auth.value.verified !== true || user.verified !== true || user.tokenStatus !== "valid"
@@ -115,7 +142,17 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
       if (previousScopes.length > 300 || previousScopes.some(scope => !/^[a-zA-Z0-9_:.-]{1,150}$/.test(scope))) {
         item.phase = "failed"; return;
       }
-      const scopes = [...new Set([...previousScopes, ...requested.flatMap(entry => entry.scopes || [entry.scope])])];
+      // A complete diagnostic catalog must not become a request for unopened
+      // application permissions. Recheck the current namespace at consent time.
+      const app = await run(["auth", "scopes", "--json"], { signal: item.controller.signal }).catch(() => ({failed:true}));
+      if (!current(item)) return;
+      const available = app?.value?.userScopes;
+      const enabled = !app?.failed && (Array.isArray(available) && available.every(scope => typeof scope === "string" && /^[a-zA-Z0-9_:.-]{1,150}$/.test(scope))
+        ? new Set(available) : available === null && app?.value?.count === 0 ? new Set() : null);
+      if (!enabled) { item.phase = "app_permissions_unavailable"; return; }
+      const requestedScopes = requested.flatMap(entry => entry.scopes).filter(scope => enabled.has(scope) && !FEISHU_BATCH_EXCLUDED_SCOPES.includes(scope));
+      const scopes = [...new Set([...previousScopes, ...requestedScopes])];
+      if (!scopes.length) { item.phase = "needs_app_permission"; return; }
       if (frozenScopes && (scopes.length !== frozenScopes.length || scopes.some(scope => !frozenScopes.includes(scope)))) {
         item.phase = "existing_login_unverified"; return;
       }
@@ -141,7 +178,7 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
     } catch (error) {
       if (current(item)) item.phase = error.code === "feishu_cli_missing" ? "cli_missing" : "failed";
     } finally {
-      if (item.phase !== "waiting") { item.deviceCode = ""; item.url = ""; item.qr = ""; }
+      if (item.phase !== "waiting") { item.deviceCode = ""; item.url = ""; item.qr = ""; if (session === item) onAuthorizationChange(false); }
     }
   }
   async function finish(item) {
@@ -172,12 +209,14 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
       if (current(item)) item.phase = "failed";
     } finally {
       clearTimeout(deadline);
+      if (session === item) onAuthorizationChange(false);
       item.deviceCode = "";
       if (item.phase !== "waiting") { item.url = ""; item.qr = ""; }
     }
   }
-  async function startSetup(action) {
+  async function startSetup(action, application = {}) {
     cancel();
+    onAuthorizationChange(true);
     const item = { actor: actorContext(), controller: new AbortController(), phase: action === "install" ? "installing" : "configuring" };
     session = item;
     void (async () => {
@@ -188,27 +227,49 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
         if (action === "install") {
           if (detected.cli === "missing") await install({ signal: item.controller.signal });
         } else {
-          // Refuse existing profiles at admission; CLI has no cross-process config lock.
-          if (detected.cli !== "installed" || detected.app !== "missing") { item.phase = "configuration_blocked"; return; }
-          await configure({ signal: item.controller.signal, onUrl: url => {
-            if (current(item) && validFeishuSetupUrl(url)) { item.url = url; item.expiresAt = now() + 600_000; item.phase = "configuring_browser"; }
+          // Existing-app repair is limited to the same app/profile and an
+          // unassociated account; the owning resource verifies the profile ID.
+          const repair = action === "configure_existing" && detected.app === "configured"
+            && (await connection.status()).state !== "authenticated";
+          if (!current(item)) return;
+          if (detected.cli !== "installed" || detected.app !== "missing" && !repair) { item.phase = "configuration_blocked"; return; }
+          await configure({ ...application, signal: item.controller.signal, onUrl: url => {
+            if (current(item) && validFeishuSetupUrl(url)) {
+              item.url = url; item.expiresAt = now() + 600_000; item.phase = "configuring_browser";
+              void Promise.resolve().then(() => qr(url, { signal: item.controller.signal })).then(value => {
+                if (current(item) && item.phase === "configuring_browser" && item.url === url && now() < item.expiresAt) item.qr = value;
+              }).catch(() => {}); // The official browser link remains usable if QR rendering fails.
+            }
           } });
         }
         if (!current(item)) return;
-        item.phase = "idle"; item.url = "";
+        item.phase = "idle"; item.url = ""; item.qr = "";
         await inspect();
-      } catch (error) { if (current(item)) item.phase = error.message === "node_missing" ? "node_missing" : "setup_failed"; }
-      finally { if (item.phase !== "configuring_browser") item.url = ""; }
+      } catch (error) {
+        if (current(item)) {
+          // Official init saves before probing. Re-inspect rather than claiming
+          // that credentials were not saved when only the probe failed.
+          await inspect();
+          if (current(item)) item.phase = error.message === "node_missing" ? "node_missing"
+            : setup.app === "configured" ? "configuration_check_failed" : "setup_failed";
+        }
+      }
+      finally { if (item.phase !== "configuring_browser") { item.url = ""; item.qr = ""; } if (session === item) onAuthorizationChange(false); }
     })();
   }
   async function request(input = {}) {
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["action", "permissions"].includes(key))) return { ok: false };
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["action", "permissions", "appId", "appSecret"].includes(key))) return { ok: false };
+    const existing = input.action === "configure_existing";
+    if (existing ? Object.keys(input).some(key => !["action", "appId", "appSecret"].includes(key))
+      || typeof input.appId !== "string" || !/^cli_[a-zA-Z0-9]{6,128}$/.test(input.appId)
+      || typeof input.appSecret !== "string" || !input.appSecret.trim() || input.appSecret.length > 4096 || /[\r\n\0]/.test(input.appSecret)
+      : "appId" in input || "appSecret" in input) return { ok: false };
     const actor = actorContext();
     if (!actor?.key || !isExpectedActor(actor.key, actor.version)) { clear(); return { ok: false }; }
     if (input.action === "status") return snapshot();
-    if (["install", "configure"].includes(input.action)) {
+    if (["install", "configure", "configure_existing"].includes(input.action)) {
       if (["starting", "waiting", "verifying", "installing", "configuring", "configuring_browser"].includes(snapshot().phase)) return { ok: false };
-      await startSetup(input.action); return snapshot();
+      await startSetup(input.action, existing ? { appId: input.appId, appSecret: input.appSecret } : {}); return snapshot();
     }
     if (input.action === "inspect") { await inspect(); return snapshot(); }
     if (input.action === "refresh" && snapshot().phase === "expired") {
@@ -219,24 +280,12 @@ export function createDesktopFeishuAuthorization({ actorContext, isExpectedActor
     if (input.action === "open" && ["waiting", "configuring_browser"].includes(session?.phase) && (session.phase === "configuring_browser" ? validFeishuSetupUrl(session.url) : validFeishuVerificationUrl(session.url)) && now() < session.expiresAt) {
       await openExternal?.(session.url); return snapshot();
     }
-    if (input.action === "begin" && Array.isArray(input.permissions) && input.permissions.length > 0 && input.permissions.length <= FEISHU_READ_PERMISSIONS.length
-      && new Set(input.permissions).size === input.permissions.length && input.permissions.every(id => FEISHU_READ_PERMISSIONS.some(item => item.id === id))) {
+    if (input.action === "begin" && Array.isArray(input.permissions) && input.permissions.length > 0 && input.permissions.length <= FEISHU_PERMISSIONS.length
+      && new Set(input.permissions).size === input.permissions.length && input.permissions.every(id => FEISHU_PERMISSIONS.some(item => item.id === id))) {
       if (["starting", "waiting", "verifying", "installing", "configuring", "configuring_browser"].includes(snapshot().phase)) return { ok: false };
       await begin(input.permissions); return snapshot();
     }
     return { ok: false };
   }
   return { request, clear };
-}
-
-async function createFeishuQr(url, { signal }) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "group-feishu-qr-"));
-  try {
-    const executable = await feishuCliExecutable();
-    await new Promise((resolve, reject) => execFile(executable, ["auth", "qrcode", url, "--output", "authorization.png"],
-      { cwd: directory, signal, timeout: 4_000, maxBuffer: 32 * 1024, windowsHide: true }, error => error ? reject(new Error("qr_unavailable")) : resolve()));
-    const bytes = await readFile(path.join(directory, "authorization.png"));
-    if (bytes.length > 128 * 1024 || bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new Error("qr_invalid");
-    return `data:image/png;base64,${bytes.toString("base64")}`;
-  } finally { await rm(directory, { recursive: true, force: true }); }
 }

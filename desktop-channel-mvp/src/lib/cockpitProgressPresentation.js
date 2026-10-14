@@ -5,6 +5,10 @@ function validTime(value) {
 export function cockpitRecordTime(entry) {
   const item = entry?.item;
   if (!item) return null;
+  if (entry.kind === "delivery") {
+    const value = validTime(item.deliveryCreatedAt);
+    return value ? { label: "汇报通知于", value } : null;
+  }
   if (entry.kind === "task") {
     const finished = validTime(item.finishedAt);
     if (finished) return { label: "结束于", value: finished };
@@ -24,6 +28,12 @@ export function cockpitRecordTime(entry) {
     return created ? { label: "创建于", value: created } : null;
   }
   if (entry.kind === "automation") {
+    const updated = validTime(item.updatedAt);
+    return updated ? { label: "最近更新", value: updated } : null;
+  }
+  if (entry.kind === "interaction") {
+    const created = validTime(item.createdAt);
+    if (created) return { label: "待确认于", value: created };
     const updated = validTime(item.updatedAt);
     return updated ? { label: "最近更新", value: updated } : null;
   }

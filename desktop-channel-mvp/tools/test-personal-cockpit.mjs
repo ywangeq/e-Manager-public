@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { transformWithEsbuild } from "vite";
 import { automationTaskTitle, upcomingAutomations } from "../src/lib/automationCalendar.js";
-import { cockpitGoalStatus, cockpitGroupSteps, cockpitOverview, cockpitAttention, cockpitTaskTitle, cockpitWorkItems, cockpitFilterItems } from "../src/lib/personalCockpitModel.js";
+import { cockpitGoalStatus, cockpitGroupSteps, cockpitOverview, cockpitAttention, cockpitTaskTitle, cockpitWorkItems, cockpitLoadedWorkItems, cockpitFilterItems } from "../src/lib/personalCockpitModel.js";
 
 const tasks = [
   { id: "running", status: "running", employeeName: "A" },
@@ -31,6 +31,11 @@ assert.equal(cockpitGoalStatus(goals[0]), "awaiting_review");
 assert.equal(cockpitOverview().completedTasks.length, 0);
 assert.deepEqual(cockpitGroupSteps(goals).map(({ step }) => step.status), ["completed", "completed"]);
 
+const progressSource = await readFile(new URL("../src/components/EnterpriseLoginProgress.jsx", import.meta.url), "utf8");
+const progressCode = await transformWithEsbuild(progressSource, "EnterpriseLoginProgress.jsx", { loader: "jsx", format: "cjs", jsx: "automatic" });
+const progressModule = { exports: {} };
+const progressJsx = (type, props) => ({ type, props });
+vm.runInNewContext(progressCode.code, { module: progressModule, exports: progressModule.exports, require: name => name === "react/jsx-runtime" ? { jsx: progressJsx, jsxs: progressJsx } : { SpinnerGap: "SpinnerGap" } });
 const source = await readFile(new URL("../src/components/PersonalCockpit.jsx", import.meta.url), "utf8");
 const { code } = await transformWithEsbuild(source, "PersonalCockpit.jsx", { loader: "jsx", format: "cjs", jsx: "automatic" });
 const slots = [];
@@ -68,6 +73,7 @@ const context = {
     removeEventListener: (event, listener) => { if (event === "focus" && focusListener === listener) focusListener = null; },
   },
   require: (name) => name === "react" ? react : name === "react/jsx-runtime" ? { jsx, jsxs: jsx }
+    : name.includes("EnterpriseLoginProgress") ? progressModule.exports
     : name.includes("automationRunReadCache") ? { createAutomationRunReadCache }
     : name.includes("automationCalendar") ? {automationTaskTitle, upcomingAutomations}
     : name.includes("useSubsystemConnections") ? { useSubsystemConnections: () => ({phase: "ready", connections: []}) }
@@ -81,7 +87,7 @@ const context = {
     : name.includes("CockpitSentinel") ? { CockpitSentinel: "CockpitSentinel" }
     : name.includes("CockpitContentWorkspace") ? { CockpitContentWorkspace: "CockpitContentWorkspace" }
     : name.includes("employeeCharacters") ? { employeeCharacterFor: () => null }
-    : name.includes("personalCockpitModel") ? { cockpitGoalStatus, cockpitGroupSteps, cockpitOverview, cockpitAttention, cockpitTaskTitle, cockpitWorkItems, cockpitFilterItems }
+    : name.includes("personalCockpitModel") ? { cockpitGoalStatus, cockpitGroupSteps, cockpitOverview, cockpitAttention, cockpitTaskTitle, cockpitWorkItems, cockpitLoadedWorkItems, cockpitFilterItems }
       : name.includes("cockpitProgressPresentation") ? { cockpitRecordTime, cockpitRecordTimeLabel, groupStepProgress }
     : name.includes("cockpitStatusTone") ? { cockpitStatusTone }
     : name.includes("groupRunHistory") ? { runStatusLabel: (status) => status }
@@ -333,9 +339,10 @@ vm.runInNewContext(taskCode.code, {
   module: taskModule, exports: taskModule.exports,
   require: name => name === "react" ? {useState: v => [v, () => {}], useMemo: fn => fn(), useRef: v => ({current: v}), useEffect: fn => fn()}
     : name === "react/jsx-runtime" ? {jsx, jsxs: jsx}
-    : name.includes("personalCockpitModel") ? {cockpitWorkItems, cockpitFilterItems, cockpitTaskTitle}
+    : name.includes("personalCockpitModel") ? {cockpitWorkItems, cockpitLoadedWorkItems, cockpitFilterItems, cockpitTaskTitle}
     : name.includes("MyTasksSheet") ? {TaskDetails: "TaskDetails"}
     : name.includes("PersonalAutomationsPanel") ? {PersonalAutomationsPanel: "PersonalAutomationsPanel"}
+    : name.includes("useAutomationReportRead") ? {useAutomationReportRead: () => ""}
     : name.includes("desktop-my-tasks") ? {isDesktopMyTaskCancelableStatus: s => s === "queued"}
     : name.includes("cockpitProgressPresentation") ? { cockpitRecordTime, cockpitRecordTimeLabel, groupStepProgress }
     : name.includes("cockpitStatusTone") ? { cockpitStatusTone }
@@ -366,6 +373,26 @@ const automationNode = nodes(taskModule.exports.CockpitTaskWorkspace({...taskPro
 assert.equal(automationNode.props.desktopApi, nativeApi);
 assert.equal(automationNode.props.selectedAutomationId, "rule");
 console.log("cockpit workbench deduplication, attention and action routing checks passed");
+
+{
+  const slots=[],effects=[];let cursor=0;
+  const stable={exports:{}};
+  vm.runInNewContext(taskCode.code,{module:stable,exports:stable.exports,require:name=>name==='react'?{
+    useMemo:fn=>fn(),useRef:v=>{const i=cursor++;return slots[i] ||= {current:v};},
+    useState:v=>{const i=cursor++;if(!(i in slots))slots[i]=v;return [slots[i],next=>{slots[i]=next;}];},
+    useEffect:fn=>{effects.push(fn);},
+  }:name==='react/jsx-runtime'?{jsx,jsxs:jsx}:name.includes('personalCockpitModel')?{cockpitLoadedWorkItems,cockpitFilterItems,cockpitTaskTitle}:name.includes('MyTasksSheet')?{TaskDetails:'TaskDetails'}:name.includes('useAutomationReportRead')?{useAutomationReportRead:()=>''}:name.includes('desktop-my-tasks')?{isDesktopMyTaskCancelableStatus:()=>false}:name.includes('cockpitProgressPresentation')?{cockpitRecordTimeLabel}:name.includes('cockpitStatusTone')?{cockpitStatusTone}:name.includes('groupRunHistory')?{runStatusLabel:s=>s}:{}});
+  const notification={automationId:'rule',taskId:'old-report',status:'completed',createdAt:'2026-10-13T01:00:00Z',output:{state:'available'}};
+  const props={filter:'attention',selectedTaskId:'old-report',myTasks:{phase:'ready',page:{tasks:[],queues:[]},details:{'old-report':{phase:'ready'}},loadDetail(){}},sources:{automationPhase:'ready',automations:[{automationId:'rule',employeeId:'worker'}],notifications:[notification]}};
+  const render=p=>{cursor=0;const result=nodes(stable.exports.CockpitTaskWorkspace(p));for(const effect of effects.splice(0))effect();return result;};
+  assert.equal(render(props).find(n=>n.type==='TaskDetails').props.task.id,'old-report');
+  const readProps={...props,sources:{...props.sources,notifications:[{...notification,readAt:'2026-10-13T02:00:00Z'}]}};
+  assert.equal(render(readProps).find(n=>n.type==='TaskDetails').props.task.id,'old-report','auto-read removes notification without closing the report being viewed');
+  assert(!render({...readProps,filter:'all'}).some(n=>n.type==='TaskDetails'),'changing filter does not retain an absent delivery');
+  assert(!render({...readProps,selectedTaskId:''}).some(n=>n.type==='TaskDetails'),'closing removes retained details');
+  slots.length=0;
+  assert(!render(readProps).some(n=>n.type==='TaskDetails'),'actor remount discards the old delivery reference');
+}
 
 let restored = false;
 cockpitApi.setExpanded = value => {restored = value;};
@@ -466,3 +493,70 @@ assert.equal(cockpitAttention({interactions:pendingItems}).length,5);
 assert.equal(cockpitFilterItems(cockpitWorkItems({interactions:pendingItems}),'attention').length,5,'all pending interactions remain reachable beyond the first three');
 assert.equal(cockpitAttention({interactions:[{...pendingItems[0],expiresAt:'2000-01-01T00:00:00Z'}]}).length,0);
 console.log('all pending interactions, including 4+ cards, remain in the full attention list');
+
+{
+  const tasks=[{id:'report-task',employeeId:'worker',status:'completed',finishedAt:'2026-10-13T03:00:00Z'},
+    {id:'ordinary-task',employeeId:'worker',status:'completed',finishedAt:'2026-10-13T02:00:00Z'},
+    {id:'group-child',employeeId:'worker',status:'completed',taskType:'group_step',finishedAt:'2026-10-13T09:00:00Z'}];
+  const sources={goalPhase:'ready',goals:[{goalId:'goal',status:'draft',createdAt:'2026-10-13T04:00:00Z'}],
+    automationPhase:'ready',automations:[{automationId:'rule',employeeId:'worker'}],
+    notifications:[{automationId:'rule',taskId:'report-task',status:'completed',createdAt:'2026-10-13T05:00:00Z',output:{state:'available'}}],
+    interactionPhase:'ready',interactions:[{id:'card',employeeId:'worker',kind:'confirmation',createdAt:'2026-10-13T06:00:00Z',expiresAt:new Date(Date.now()+60000).toISOString()}]};
+  const myTasks={phase:'ready',page:{tasks}};
+  const rows=cockpitFilterItems(cockpitLoadedWorkItems(myTasks,sources),'all');
+  assert.deepEqual(rows.map(row=>row.kind),['interaction','delivery','goal','task']);
+  assert.deepEqual(rows.map(row=>row.item.id || row.item.goalId),['card','report-task','goal','ordinary-task']);
+  assert.equal(rows.filter(row=>row.item.id==='report-task').length,1,'task and report notification share one exact task identity');
+  assert.deepEqual(cockpitLoadedWorkItems({...myTasks,phase:'loading'},sources).map(row=>row.key),rows.map(row=>row.key),'background refresh preserves the verified list in both views');
+  assert.equal(cockpitLoadedWorkItems(myTasks,{...sources,automationPhase:'error'}).some(row=>row.kind==='delivery'),false,'failed source never manufactures reports');
+  const jumped=[];
+  const tree=nodes(taskModule.exports.CockpitTaskWorkspace({myTasks:{...myTasks,details:{},loadDetail(){}},sources,filter:'all',selectedTaskId:'',onSelectTask:id=>jumped.push(id)}));
+  tree.find(node=>node.type==='button' && text(node).includes('定时任务汇报')).props.onClick();
+  assert.deepEqual(jumped,['report-task'],'report click carries its original task ID, never the source task or array index');
+}
+
+{
+  const detailsSource=await readFile(new URL('../src/components/MyTasksSheet.jsx',import.meta.url),'utf8');
+  const compiled=await transformWithEsbuild(detailsSource,'MyTasksSheet.jsx',{loader:'jsx',format:'cjs',jsx:'automatic'});
+  const component={exports:{}};
+  vm.runInNewContext(compiled.code,{module:component,exports:component.exports,require:name=>name==='react/jsx-runtime'?{jsx,jsxs:jsx}:name.includes('MarkdownMessage')?{MarkdownMessage:'MarkdownMessage'}:name.includes('ArtifactDeliveryEntry')?{ArtifactDeliveryEntry:'ArtifactDeliveryEntry'}:name.includes('desktop-task-timeline')?{desktopTaskEventPresentation:()=>({status:'completed',label:'Execution metadata'})}:name.includes('TaskFeedbackActions')?{TaskFeedbackActions:'TaskFeedbackActions'}:name==='@phosphor-icons/react'?new Proxy({},{get:(_t,key)=>key}):{},Date});
+  const body='# Synthetic report\n\n- Source and complete contents\n'.repeat(9);
+  const state={phase:'ready',detail:{result:{text:body},artifacts:[{artifactId:'file'}],events:[{seq:1}],lastSeq:1}};
+  const tree=nodes(component.exports.TaskDetails({state,task:{status:'completed'}}));
+  const markdown=tree.find(node=>node.type==='MarkdownMessage'),file=tree.find(node=>node.type==='ArtifactDeliveryEntry'),runtime=tree.find(node=>node.type==='details');
+  assert.equal(markdown.props.content,body,'the complete report reaches the existing Markdown renderer');
+  assert(tree.indexOf(markdown)<tree.indexOf(runtime) && tree.indexOf(file)<tree.indexOf(runtime),'outputs precede operational metadata');
+  assert.equal(runtime.props.open,undefined,'execution details start collapsed');
+  assert(!text(tree).includes('安全结果'));
+  assert(text(component.exports.TaskDetails({state:{phase:'ready',detail:{events:[],artifacts:[]}},task:{status:'failed'}})).includes('暂无可查看的产物'));
+}
+
+{
+  const automations=[{automationId:"rule",employeeId:"employee",sourceTaskId:"source"}];
+  const tasks=[{id:"source",employeeId:"employee",taskTitle:"Daily report"},{id:"result",employeeId:"employee",status:"failed"}];
+  const notification={automationId:"rule",taskId:"result",status:"completed",createdAt:"2026-10-13T01:00:00Z",readAt:null,output:{contractVersion:"personal-automation-output-summary.v1",state:"available",textAvailable:true,artifactCount:0}};
+  const input={automations,tasks,notifications:[notification,notification,{...notification,automationId:"other-owner"}]};
+  const rows=cockpitFilterItems(cockpitWorkItems(input),"attention");
+  assert.equal(rows.length,1,"duplicate notifications and unknown rules do not create extra deliveries");
+  assert.equal(rows[0].status,"completed","an available text report keeps its canonical notification status");
+  assert.equal(rows[0].item.employeeId,"employee");
+  assert.equal(rows[0].title,"Daily report");
+  assert.equal(cockpitWorkItems(input).filter(row=>row.item.id==="result").length,1,"delivery and task list do not duplicate the same task");
+  assert.equal(cockpitAttention({...input,tasks:[]}).length,1,"older task outside loaded page remains directly addressable");
+  assert.equal(cockpitAttention({...input,notifications:[{...notification,readAt:"2026-10-13T02:00:00Z"}]}).length,0,"read receipt removes delivery without changing task status");
+  assert.equal(cockpitAttention({...input,notifications:[{...notification,status:"completed"}]} )[0].item.status,"completed");
+  assert.equal(tasks[1].status,"failed","projection never mutates canonical task state");
+  for (const state of ["none", "unknown"]) assert.equal(cockpitAttention({...input,notifications:[{...notification,output:{...notification.output,state,textAvailable:false}}]}).length,0,"no verified output means no report in attention");
+  assert.equal(cockpitAttention({...input,notifications:[{...notification,output:undefined}]}).length,0,"legacy unknown is not fabricated as an available report");
+}
+console.log("Unread automation deliveries retain failure, deduplicate, address older tasks and clear only by read receipt");
+
+for (const authPhase of ["checking", "waiting", "restoring"]) {
+  const tree = renderCockpit(true, { authenticated: false, authPhase });
+  assert.equal(tree.some(node => node.type === "button" && text(node).includes("企业认证登录")), false, `${authPhase} hides the login button`);
+  assert.ok(tree.some(node => node.props?.role === "status" && node.props?.["aria-busy"] === "true"), `${authPhase} exposes accessible progress`);
+}
+const loginTree = renderCockpit(true, { authenticated: false, authPhase: "idle", authError: "连接失败，请重试" });
+assert.ok(loginTree.some(node => node.type === "button" && text(node).includes("企业认证登录")));
+assert.ok(loginTree.some(node => node.props?.role === "alert" && text(node).includes("连接失败")));
+console.log("Cockpit login presentation: startup/waiting/restoring hide login; settled failure restores login with alert.");

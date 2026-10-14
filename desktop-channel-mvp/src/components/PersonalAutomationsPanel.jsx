@@ -4,7 +4,8 @@ import { AutomationSettingsDialog } from "./AutomationSettingsDialog.jsx";
 import { LocalCalendarTask } from "./LocalCalendarTask.jsx";
 import { matchesWorkbenchAutomation } from "../lib/workbenchAutomationScope.js";
 import { useEffect, useRef, useState } from "react";
-import { ArrowClockwise, ArrowRight, Check, ClockCounterClockwise, Stop } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowRight, ClockCounterClockwise, Stop } from "@phosphor-icons/react";
+import { useAutomationReportRead } from "../hooks/useAutomationReportRead.js";
 
 import { sortedAutomations, automationNextLabel, automationTaskTitle } from "../lib/automationCalendar.js";
 import { AutomationCalendar } from "./AutomationCalendar.jsx";
@@ -16,7 +17,18 @@ export function PersonalAutomationsPanel({tasks = [], selectedAutomationId = "",
   const [localPresent,setLocalPresent]=useState(false);
   const [page,setPage] = useState(() => ({automations:Array.isArray(initialAutomations) ? initialAutomations : [],notifications:[]}));
   const [busy,setBusy] = useState(false), [error,setError] = useState(""), [detail,setDetail] = useState(null);
+  const [manualNotice,setManualNotice]=useState("");
+  const manualRequests=useRef(new Map());
   const [taskView,setTaskView] = useState(null);
+  const reportReadError = useAutomationReportRead({ desktopApi,
+    automationId: taskView?.automationId, taskId: taskView?.task?.id,
+    ready: taskView?.state?.phase === "ready" && page.notifications.some(n =>
+      n.automationId === taskView.automationId && n.taskId === taskView.task.id && !n.readAt),
+    onRead: ({ automationId, taskId }) => setPage(previous => ({ ...previous,
+      notifications: previous.notifications.map(n => n.automationId === automationId && n.taskId === taskId
+        ? { ...n, readAt: new Date().toISOString() } : n),
+    })),
+  });
   const [loaded,setLoaded] = useState(() => Array.isArray(initialAutomations));
   const [view,setView] = useState("list");
   const [activeId,setActiveId] = useState(selectedAutomationId);
@@ -47,6 +59,20 @@ export function PersonalAutomationsPanel({tasks = [], selectedAutomationId = "",
     catch (e) { if (alive.current) setError(e.message === "personal_automation_input_unavailable" ? "请选择当前账号的纯文本对话任务；原指令需仍可读取。" : "操作未完成。请刷新后重试；权限或原指令变化时请重新创建。"); }
     finally { if (alive.current) setBusy(false); }
   }
+  async function runOnce(rule) {
+    setBusy(true);setError("");setManualNotice("");
+    const requestId=manualRequests.current.get(rule.automationId) || crypto.randomUUID();
+    manualRequests.current.set(rule.automationId,requestId);
+    try {
+      await call({action:"runOnce",automationId:rule.automationId,input:{expectedRevision:rule.revision,requestId}});
+      if(alive.current){manualRequests.current.delete(rule.automationId);setManualNotice("已提交一次执行；原定时安排不变。请在任务列表查看进度，执行结果会进入待我处理。");await refresh();}
+    } catch(e) {
+      if(alive.current)setError(({personal_automation_busy:"上一轮仍在执行，请完成后再试。",
+        personal_automation_not_active:"本机手动执行尚未启用，请更新后再试。",personal_automation_authorization_changed:"权限或技能版本已变化，请重新设置任务。",
+        personal_automation_input_unavailable:"原指令已不可读取，无法执行。",personal_automation_revision_conflict:"定时设置已变化，请刷新后重试。",
+        personal_automation_device_unavailable:"本机执行连接不可用，未能启动，请检查连接后重试。"})[e.message] || "本次提交未确认，请刷新后重试；重试沿用同一次请求，避免重复执行。");
+    } finally {if(alive.current)setBusy(false);}
+  }
   useEffect(() => {
     let current = true;
     setDetail(null);
@@ -63,7 +89,7 @@ export function PersonalAutomationsPanel({tasks = [], selectedAutomationId = "",
   const scopedRules = sortedAutomations(page.automations.filter(a => (employeeId === "all" || a.employeeId === employeeId) && matchesWorkbenchAutomation(a, workbenchScope)), now);
   const scopedIds = new Set(scopedRules.map(a => a.automationId));
   const ruleSource = a => tasks.find(t => t.id === a.sourceTaskId && t.employeeId === a.employeeId);
-  const unreadResults = page.notifications.filter(n => !n.readAt && scopedIds.has(n.automationId) && (!selectedOnly || n.automationId === activeId));
+  const unreadResults = page.notifications.filter(n => !n.readAt && n.output?.state === "available" && scopedIds.has(n.automationId) && (!selectedOnly || n.automationId === activeId));
   const scopedDetail = detail && scopedIds.has(detail.automation.automationId) ? detail : null;
   const settingsRule = scopedRules.find(a => a.automationId === settingsId);
   return <section aria-label="个人定时任务" className={`personal-automations-panel${cockpitMode ? " is-cockpit" : ""}`}>
@@ -72,6 +98,8 @@ export function PersonalAutomationsPanel({tasks = [], selectedAutomationId = "",
     {!workbenchScope && view === "week" ? <AutomationCalendar automations={scopedRules} tasks={tasks} now={now} desktopApi={desktopApi} employeeId={employeeId} selectedId={settingsId} onSelect={setSettingsId} /> : null}
     {!workbenchScope && !selectedOnly && view === "list" && desktopApi?.localCalendar ? <LocalCalendarTask desktopApi={desktopApi} revision={now} employeeId={employeeId} onPresence={setLocalPresent}/> : null}
     {error && <p role="alert">{error}</p>}
+    {reportReadError && <p role="alert">{reportReadError}</p>}
+    {manualNotice && <p role="status">{manualNotice}</p>}
     {!loaded && !error && <p role="status">正在读取个人定时任务…</p>}
     {loaded && !error && scopedRules.length === 0 && !localPresent && <p>{workbenchScope ? workbenchScope.taskIds.length ? "暂未找到与当前任务明确关联的定时规则。" : "请先选择工作台任务，再查看它的定时任务。" : "还没有个人定时任务。"}</p>}
     {workbenchScope && loaded && !error ? <div className="automation-member-summary" aria-label="当前任务定时规则数量">{[...new Set(scopedRules.map(rule => rule.employeeId))].map(id => <span key={id}>{workbenchScope.employeeNames?.[id] || tasks.find(t => t.employeeId === id)?.employeeName || "数字员工"} · {scopedRules.filter(a => a.employeeId === id && a.state === "active").length} 项已启用 / {scopedRules.filter(a => a.employeeId === id).length} 项规则</span>)}</div> : null}
@@ -84,6 +112,7 @@ export function PersonalAutomationsPanel({tasks = [], selectedAutomationId = "",
       <p>执行时段：全天 · 时区：{a.timezone}</p>
       {a.reasonCode && <p>需要处理：{({input_unavailable:"原指令不可用",authorization_changed:"调用权限已变化",execution_unavailable:"任务暂时无法提交",limit_reached:"达到运行边界"})[a.reasonCode] || "请检查任务"}</p>}
       <div className="personal-automation-actions">
+        {a.dispatchOwner==="device" && a.manualExecutionAvailable===true ? <button type="button" className="personal-automation-action" disabled={busy || Boolean(error)} onClick={()=>void runOnce(a)}>立即执行一次</button> : null}
         <button type="button" className="personal-automation-action is-history" aria-expanded={activeId === a.automationId} disabled={busy} onClick={() => { setActiveId(current => current === a.automationId ? "" : a.automationId); }}><ClockCounterClockwise size={14} aria-hidden="true" />{activeId === a.automationId ? "收起记录" : "运行记录"}</button>
         {!["disabled","exhausted"].includes(a.state) && <>
           <button type="button" className="personal-automation-action is-danger" disabled={busy || Boolean(error)} onClick={() => act(() => call({action:"change",automationId:a.automationId,input:{action:"disable",expectedRevision:a.revision}}))}><Stop size={14} aria-hidden="true" />禁用</button>
@@ -112,7 +141,7 @@ export function PersonalAutomationsPanel({tasks = [], selectedAutomationId = "",
         const createdAt = new Date(n.createdAt);
         return <li key={n.taskId}>
           <div className="automation-result-description"><strong>{title}</strong><span>{RUN_STATES[n.status] || "执行状态已更新"}{Number.isFinite(+createdAt) ? <> · <time dateTime={createdAt.toISOString()}>{createdAt.toLocaleString()}</time></> : null}</span></div>
-          <div className="automation-result-actions"><button type="button" className="personal-automation-action is-history" disabled={busy} onClick={() => setActiveId(n.automationId)}><ClockCounterClockwise size={14} aria-hidden="true" />运行记录</button><button type="button" className="personal-automation-action" disabled={busy || Boolean(error)} onClick={() => act(() => call({action:"read",automationId:n.automationId,input:{taskId:n.taskId}}))}><Check size={14} aria-hidden="true" />标记已读</button></div>
+          <div className="automation-result-actions"><button type="button" className="personal-automation-action is-history" disabled={busy} onClick={() => setActiveId(n.automationId)}><ClockCounterClockwise size={14} aria-hidden="true" />运行记录</button></div>
         </li>;
       })}</ul>
     </details> : null}

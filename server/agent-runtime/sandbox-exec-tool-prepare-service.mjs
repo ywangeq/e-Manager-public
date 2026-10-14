@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { normalizeArtifactRef } from "./artifact-ref-contract-v1.mjs";
 import {
   CURRENT_TASK_WORKSPACE_SCOPE,
   MANAGED_SANDBOX_EXECUTION_ACTION_ID,
@@ -23,6 +24,7 @@ function createSandboxExecToolPrepareService({
   executionInputs = null,
   providerResolver = null,
   profiles = managedSandboxProfileRegistry(),
+  readCompletedArtifacts = null,
 } = {}) {
   const profile = singleRegisteredProfile(profiles);
   if (!profile || typeof capabilityGrantService?.issueGrant !== "function" ||
@@ -85,7 +87,13 @@ function createSandboxExecToolPrepareService({
         workspaceInputDigest: context.workspaceInputDigest,
         signal,
       });
-      return safeTerminalResult(terminal?.attempt?.status);
+      const completed=safeTerminalResult(terminal?.attempt?.status);
+      if(completed.status!=="completed" || !readCompletedArtifacts)return completed;
+      try {
+        const artifacts=(await readCompletedArtifacts(context)).map(normalizeArtifactRef);
+        if(artifacts.some(ref=>ref.taskId!==context.taskId))throw Error();
+        return Object.freeze({...completed,artifacts});
+      } catch {return Object.freeze({...completed,artifacts:null});}
     } catch {
       return safeResult("blocked", signal?.aborted ? "sandbox_execution_canceled" : "");
     } finally {

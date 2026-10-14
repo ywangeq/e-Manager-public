@@ -1,3 +1,4 @@
+import { safeRuntimeDocument } from "../skill-runtime-document.mjs";
 import { createHash } from "node:crypto";
 
 function hasCompleteVerifiedSkillRuntimeDocuments({ sourceSkill = {}, runtimeSkill = {}, skillPolicyRef = "" } = {}) {
@@ -35,6 +36,12 @@ function hasCompleteVerifiedSkillRuntimeDocuments({ sourceSkill = {}, runtimeSki
 }
 
 function sameCompleteDocument(source, runtime, contractVersion) {
+  const kind = contractVersion.includes("instructions") ? "instructions" : "reference";
+  if (source?.contractVersion === contractVersion.replace(".v1", ".v2")) {
+    const left = safeRuntimeDocument(source, kind), right = safeRuntimeDocument(runtime, kind);
+    return !!left && !!right && !left.truncated && !right.truncated &&
+      JSON.stringify(left) === JSON.stringify(right);
+  }
   return source?.contractVersion === contractVersion && runtime?.contractVersion === contractVersion &&
     source?.truncated === false && runtime?.truncated === false &&
     typeof source?.content === "string" && source.content.length > 0 &&

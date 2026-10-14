@@ -9,10 +9,11 @@ export function registerLocalCalendarIpc({ipcMain,assertSender,actorContext,isEx
       const keys=Object.keys(input).sort().join(",");
       let result;
       if(keys==="action" && input.action==="read")result=service.read();
+      else if(keys==="action" && input.action==="runOnce")result=await service.sync();
       else if(keys==="action,enabled" && input.action==="configure")result=service.configure({enabled:input.enabled});
       else if(keys==="action,intervalMinutes,windowEnd,windowStart" && input.action==="configure")result=service.configure({intervalMinutes:input.intervalMinutes,windowStart:input.windowStart,windowEnd:input.windowEnd});
       else return {ok:false};
       return current()?result:{ok:false};
-    }catch{return {ok:false,status:"local_calendar_unavailable"};}
+    }catch(error){return {ok:false,status:error?.message==="local_calendar_busy"?"local_calendar_busy":"local_calendar_unavailable"};}
   });
 }

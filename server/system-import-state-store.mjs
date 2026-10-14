@@ -1,22 +1,45 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
+import { assertGovernanceAssetsRetained } from "./system-import-asset-integrity.mjs";
 
+const storeRevision = bytes => createHash("sha256").update(bytes).digest("hex");
 export function loadSystemImportStore(storePath) {
   if (!storePath) return {};
   try {
-    if (!fs.existsSync(storePath)) return {};
-    const raw = fs.readFileSync(storePath, "utf8");
-    if (!raw.trim()) return {};
-    return normalizeSystemImportStoreState(JSON.parse(raw));
+    const raw = fs.readFileSync(storePath);
+    if (!raw.length) throw new Error("system_import_store_empty");
+    const text = raw.toString("utf8");
+    if (!Buffer.from(text).equals(raw)) throw new Error("system_import_store_invalid_encoding");
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("system_import_store_invalid");
+    const collections = ["importJobs", "skillEmployeeReviews", "mvpSkillPublications", "publishedBusinessSkills",
+      "runtimeSkillProjections", "digitalEmployeeReviews", "mvpDigitalEmployeeStates", "catalogSkillReviewStates",
+      "agentPreReviewExecutions", "agentPreReviewQualityEvents"];
+    // Existing v1 stores may omit later-added collections, but a present malformed
+    // collection or an unrecognized envelope is never a valid empty store.
+    if ((parsed.version !== undefined && parsed.version !== "system-import-state.v1") ||
+      !collections.some(key => Object.hasOwn(parsed, key)) ||
+      collections.some(key => Object.hasOwn(parsed, key) && (!parsed[key] || typeof parsed[key] !== "object" || Array.isArray(parsed[key])))) {
+      throw new Error("system_import_store_invalid");
+    }
+    const state = normalizeSystemImportStoreState(parsed);
+    Object.defineProperty(state, "storeRevision", { value: storeRevision(raw) });
+    return state;
   } catch (error) {
-    console.warn(`[system-import] failed to load system import store: ${error?.message || error}`);
-    return {};
+    if (error.code === "ENOENT") {
+      const state = {};
+      Object.defineProperty(state, "storeRevision", { value: null });
+      return state;
+    }
+    // A failed read is never an empty authority and must never enable a writer.
+    throw new Error("system_import_store_load_failed", { cause: error });
   }
 }
 
 export function persistSystemImportStore({
   storePath,
+  expectedRevision,
   importJobs,
   skillEmployeeReviews,
   mvpSkillPublications,
@@ -31,26 +54,43 @@ export function persistSystemImportStore({
   if (!storePath) return { ok: true };
   const temporaryPath = `${storePath}.${randomUUID()}.tmp`;
   let committed = false;
+  let lockFd;
   try {
     fs.mkdirSync(path.dirname(storePath), { recursive: true });
+    if (expectedRevision === undefined) throw new Error("system_import_store_revision_required");
+    lockFd = fs.openSync(`${storePath}.lock`, "wx", 0o600);
+    fs.writeFileSync(lockFd, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }));
+    let actualRevision = null;
+    let previousBytes;
+    try {
+      const bytes = fs.readFileSync(storePath);
+      actualRevision = storeRevision(bytes);
+      previousBytes = bytes;
+    }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (actualRevision !== expectedRevision) throw new Error("system_import_store_stale_writer");
+    const previous = previousBytes ? JSON.parse(previousBytes.toString("utf8")) : {};
     const agentState = skillAgentPreReview.snapshot();
+    const next = {
+      ...previous,
+      version: "system-import-state.v1",
+      updatedAt: new Date().toISOString(),
+      importJobs: Object.fromEntries(importJobs.entries()),
+      skillEmployeeReviews: Object.fromEntries(skillEmployeeReviews.entries()),
+      mvpSkillPublications: Object.fromEntries(mvpSkillPublications.entries()),
+      publishedBusinessSkills: Object.fromEntries(publishedBusinessSkills.entries()),
+      runtimeSkillProjections: Object.fromEntries(runtimeSkillProjections.entries()),
+      digitalEmployeeReviews: Object.fromEntries(digitalEmployeeReviews.entries()),
+      mvpDigitalEmployeeStates: Object.fromEntries(mvpDigitalEmployeeStates.entries()),
+      catalogSkillReviewStates: Object.fromEntries(catalogSkillReviewStates.entries()),
+      agentPreReviewExecutions: agentState.executions,
+      agentPreReviewQualityEvents: agentState.qualityEvents,
+    };
+    assertGovernanceAssetsRetained(previous, next);
     fs.writeFileSync(
       temporaryPath,
       JSON.stringify(
-        {
-          version: "system-import-state.v1",
-          updatedAt: new Date().toISOString(),
-          importJobs: Object.fromEntries(importJobs.entries()),
-          skillEmployeeReviews: Object.fromEntries(skillEmployeeReviews.entries()),
-          mvpSkillPublications: Object.fromEntries(mvpSkillPublications.entries()),
-          publishedBusinessSkills: Object.fromEntries(publishedBusinessSkills.entries()),
-          runtimeSkillProjections: Object.fromEntries(runtimeSkillProjections.entries()),
-          digitalEmployeeReviews: Object.fromEntries(digitalEmployeeReviews.entries()),
-          mvpDigitalEmployeeStates: Object.fromEntries(mvpDigitalEmployeeStates.entries()),
-          catalogSkillReviewStates: Object.fromEntries(catalogSkillReviewStates.entries()),
-          agentPreReviewExecutions: agentState.executions,
-          agentPreReviewQualityEvents: agentState.qualityEvents,
-        },
+        next,
         null,
         2,
       ),
@@ -62,7 +102,7 @@ export function persistSystemImportStore({
     committed = true;
     const directoryFd = fs.openSync(path.dirname(storePath), "r");
     try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
-    return { ok: true };
+    return { ok: true, storeRevision: storeRevision(fs.readFileSync(storePath)) };
   } catch (error) {
     if (committed) {
       // Rename is the commit point. Returning failure would make callers restore
@@ -74,6 +114,7 @@ export function persistSystemImportStore({
     console.warn(`[system-import] failed to persist system import store: ${error?.message || error}`);
     return { ok: false, error: cleanText(error?.message || error) };
   } finally {
+    if (lockFd !== undefined) { fs.closeSync(lockFd); fs.rmSync(`${storePath}.lock`, { force: true }); }
     try { fs.rmSync(temporaryPath, { force: true }); } catch { /* A failed parent creation leaves no temporary file. */ }
   }
 }

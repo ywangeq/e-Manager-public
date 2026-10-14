@@ -1,4 +1,4 @@
-import { FEISHU_CALENDAR_READ_DESCRIPTOR as contract } from "../../shared/feishu-calendar-read-contract.mjs";
+import { CALENDAR_CACHE_CONTRACT as contract } from "../../shared/calendar-cache-contract.mjs";
 
 export function meetingWeek(snapshots, days) {
   if (Array.isArray(snapshots)) {

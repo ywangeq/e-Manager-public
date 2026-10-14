@@ -8,7 +8,7 @@ async function component(file,name,page=null){
  const source=await readFile(new URL(`../src/components/${file}`,import.meta.url),'utf8');
  const {code}=await transformWithEsbuild(source,file,{loader:'jsx',format:'cjs',jsx:'automatic'});
  const module={exports:{}};const jsx=(type,props)=>({type,props});
- vm.runInNewContext(code,{module,require: id => id==='../lib/automationCalendar.js'?automationCalendar:id==='../lib/workbenchAutomationScope.js'?workbenchAutomationScope:id==='react/jsx-runtime'?{jsx,jsxs:jsx}:id==='react'?{useEffect(){},useRef:v=>({current:v}),useState:v=>{const initial=typeof v==='function'?v():v;return [page && initial?.automations ? page : initial,()=>{}];},useMemo:fn=>fn()}:new Proxy({},{get:(_,key)=>key}),window:{}});
+ vm.runInNewContext(code,{module,require: id => id==='../hooks/useAutomationReportRead.js'?{useAutomationReportRead:()=>''}:id==='../lib/automationCalendar.js'?automationCalendar:id==='../lib/workbenchAutomationScope.js'?workbenchAutomationScope:id==='react/jsx-runtime'?{jsx,jsxs:jsx}:id==='react'?{useEffect(){},useRef:v=>({current:v}),useState:v=>{const initial=typeof v==='function'?v():v;return [page && initial?.automations ? page : initial,()=>{}];},useMemo:fn=>fn()}:new Proxy({},{get:(_,key)=>key}),window:{}});
  return module.exports[name];
 }
 function nodes(node){if(!node || typeof node!=='object')return [];return [node,...[node.props?.children].flat(Infinity).flatMap(nodes)];}

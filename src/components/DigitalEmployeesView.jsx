@@ -36,8 +36,6 @@ import {
   employeePermissionLabel,
   employeeQualityState,
   employeeStatusDetail,
-  employeeWithDesktopAvailability,
-  employeeWithFeishuApplication,
   modelBindingSummary,
   modelCatalogById,
   modelLevelById,
@@ -91,13 +89,11 @@ export default function DigitalEmployeesView({
   onBackToList = null,
   onMountChange = null,
   onScheduleChange = null,
+  onCatalogChange = null,
   onModelBindingChange = null,
   onLifecycleChange = null,
 }) {
-  const [modelOverrides, setModelOverrides] = useState({});
   const [employeeTableFilters, setEmployeeTableFilters] = useState(() => normalizeDigitalEmployeeFilters());
-  const [desktopAvailabilityDrafts, setDesktopAvailabilityDrafts] = useState({});
-  const [feishuApplicationDrafts, setFeishuApplicationDrafts] = useState({});
   const [listView, setListView] = useState("catalog");
   const [pendingAccessRequestCount, setPendingAccessRequestCount] = useState(0);
   const sessionPermissions = new Set(Array.isArray(session?.permissions) ? session.permissions : []);
@@ -106,13 +102,7 @@ export default function DigitalEmployeesView({
       sessionPermissions.has("digital-employees:*") ||
       (Array.isArray(session?.managedDepartmentIds) && session.managedDepartmentIds.length),
   );
-  const effectiveEmployees = useMemo(
-    () => employees.map((employee) => employeeWithDesktopAvailability(
-      employeeWithFeishuApplication(employee, feishuApplicationDrafts[employee.id] ?? feishuApplicationEnabled(employee)),
-      desktopAvailabilityDrafts[employee.id] ?? desktopChannelAvailable(employee),
-    )),
-    [desktopAvailabilityDrafts, employees, feishuApplicationDrafts],
-  );
+  const effectiveEmployees = employees;
   const selectedEmployee = selectedEmployeeId ? effectiveEmployees.find((employee) => employee.id === selectedEmployeeId) || null : null;
 
   useEffect(() => {
@@ -144,9 +134,6 @@ export default function DigitalEmployeesView({
   async function saveModelBinding(employeeId, binding) {
     if (typeof onModelBindingChange !== "function") throw new Error("数字员工模型配置接口未连接");
     const result = await onModelBindingChange(employeeId, binding);
-    if (result.status === "applied" && result.digitalEmployee?.modelBinding) {
-      setModelOverrides((current) => ({ ...current, [employeeId]: result.digitalEmployee.modelBinding }));
-    }
     return result;
   }
 
@@ -167,7 +154,7 @@ export default function DigitalEmployeesView({
     if (!response.ok || data.ok === false) {
       throw new Error(data.message || data.error || "飞书申请设置保存失败");
     }
-    setFeishuApplicationDrafts((current) => ({ ...current, [employeeId]: enabled }));
+    await onCatalogChange?.();
     return data;
   }
 
@@ -182,7 +169,7 @@ export default function DigitalEmployeesView({
     if (!response.ok || data.ok === false) {
       throw new Error(data.message || data.error || "桌面端可用状态保存失败");
     }
-    setDesktopAvailabilityDrafts((current) => ({ ...current, [employeeId]: enabled }));
+    await onCatalogChange?.();
     return data;
   }
 
@@ -230,7 +217,6 @@ export default function DigitalEmployeesView({
           employee={selectedEmployee}
           statusClass={statusClass}
           badcasesForEntity={badcasesForEntity}
-          modelOverrides={modelOverrides}
           onSaveModelBinding={saveModelBinding}
           businessSkills={businessSkills}
           runtimeEvidenceByEmployeeId={runtimeEvidenceByEmployeeId}
@@ -311,7 +297,6 @@ function SelectedEmployeeConfiguration({
   employee,
   statusClass,
   badcasesForEntity,
-  modelOverrides,
   onSaveModelBinding,
   businessSkills,
   runtimeEvidenceByEmployeeId,
@@ -326,8 +311,7 @@ function SelectedEmployeeConfiguration({
 }) {
   const [workbenchRequest, setWorkbenchRequest] = useState({ employeeId: "", tabId: "", action: "", sequence: 0 });
   const selectedBadcases = typeof badcasesForEntity === "function" ? badcasesForEntity(employee.id) : [];
-  const selectedModelOverride = modelOverrides[employee.id];
-  const selectedConfiguredModelBinding = selectedModelOverride || employee.modelBinding || {};
+  const selectedConfiguredModelBinding = employee.modelBinding || {};
   const selectedModelBinding = normalizeModelBinding(selectedConfiguredModelBinding);
   const selectedRuntimeEvidence = runtimeEvidenceByEmployeeId[employee.id] || employee.runtimeEvidence || {};
   const selectedHealth = employeeRuntimeHealth(employee, selectedConfiguredModelBinding, selectedRuntimeEvidence);
@@ -386,8 +370,7 @@ function SelectedEmployeeConfiguration({
             listId="selected-digital-employee"
             statusClass={statusClass}
             badcasesForEntity={badcasesForEntity}
-            modelOverrides={modelOverrides}
-            onSaveModelBinding={onSaveModelBinding}
+              onSaveModelBinding={onSaveModelBinding}
             businessSkills={businessSkills}
             runtimeEvidenceByEmployeeId={runtimeEvidenceByEmployeeId}
             isSystemAdmin={isSystemAdmin}
@@ -410,7 +393,6 @@ function DigitalEmployeeList({
   listId,
   statusClass,
   badcasesForEntity,
-  modelOverrides,
   onSaveModelBinding,
   businessSkills = catalogBusinessSkills,
   runtimeEvidenceByEmployeeId = {},
@@ -431,8 +413,7 @@ function DigitalEmployeeList({
           const badcases = badcasesForEntity(employee.id);
           const basicSkillNames = (employee.basicSkillIds || []).map((id) => skillNameById(id, basicSkills));
           const businessSkillNames = (employee.businessSkillIds || []).map((id) => skillNameById(id, businessSkills));
-          const modelOverride = modelOverrides[employee.id];
-          const configuredModelBinding = modelOverride || employee.modelBinding || {};
+          const configuredModelBinding = employee.modelBinding || {};
           const modelBinding = normalizeModelBinding(configuredModelBinding);
           const promptConfig = normalizePromptGovernance(employee);
           const employeeAccess = selectedEmployeeAccess || digitalEmployeeAccess(session, employee);

@@ -14,8 +14,8 @@ export function createDesktopConfirmationOutbox({filePath,encryption,now=() => D
     const result = tail.then(work); tail = result.catch(() => {}); return result;
   };
   const fail = () => {throw Error("tool_confirmation_outbox_unavailable");};
-  function available() {
-    if (!encryption?.isAvailable?.()) fail();
+  async function available() {
+    if (!(await encryption?.isAvailable?.())) fail();
   }
   function actorHash(actorKey) {
     if (typeof actorKey !== "string" || !actorKey.trim()) fail();
@@ -38,7 +38,7 @@ export function createDesktopConfirmationOutbox({filePath,encryption,now=() => D
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 256 * 1024) fail();
       text = await fs.readFile(filePath,"utf8");
     } catch (error) {if (error.code === "ENOENT") return [];throw error;}
-    available();
+    await available();
     try {
       const envelope = JSON.parse(text);
       if (Object.keys(envelope).sort().join() !== "contractVersion,encryptedRecords" || envelope.contractVersion !== VERSION) fail();
@@ -47,10 +47,10 @@ export function createDesktopConfirmationOutbox({filePath,encryption,now=() => D
       records.forEach(valid);
       if (new Set(records.map(key)).size !== records.length) fail();
       return records;
-    } catch {fail();}
+    } catch (error) {if (error?.code === "encryption_unavailable") throw error;fail();}
   }
   async function save(records) {
-    available();records.forEach(valid);
+    await available();records.forEach(valid);
     const value = JSON.stringify({contractVersion:VERSION,encryptedRecords:await encryption.encrypt(JSON.stringify(records))});
     if (records.length > 100 || Buffer.byteLength(value) > 256 * 1024) fail();
     await fs.mkdir(path.dirname(filePath),{recursive:true,mode:0o700});

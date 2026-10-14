@@ -1,18 +1,16 @@
-import { smoothTrendPath } from "../lib/smoothTrend.js";
 import { useEffect, useMemo, useState } from "react";
 import { requestOpsRuntimeTaskAnalytics } from "../lib/opsIncidents";
 import { buildOpsTrendSeries, formatOpsElapsed, groupOpsErrorCodes, opsDonutArc, opsSeriesColors } from "../lib/opsTaskAnalytics";
 import "../styles/ops-task-analytics.css";
 import OpsChartTooltip from "./OpsChartTooltip";
+import OpsInteractiveChart from "./OpsInteractiveChart";
 
 const metricLabels = { submitted: "创建量", completed: "成功量", failed: "失败量" };
 const count = (value) => value.toLocaleString("zh-CN");
 const percent = (value) => value === null ? "暂无" : `${(value * 100).toFixed(1)}%`;
-const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
 export default function OpsTaskAnalyticsPanel({ employees = [] }) {
-  const [days, setDays] = useState(7);
-  const [endDate, setEndDate] = useState("");
+  const days = 30, endDate = "";
   const [employeeId, setEmployeeId] = useState("");
   const [metric, setMetric] = useState("submitted");
   const [selectedDate, setSelectedDate] = useState("");
@@ -40,15 +38,13 @@ export default function OpsTaskAnalyticsPanel({ employees = [] }) {
         <div className="panel-head">
           <div><p className="eyebrow">Daily activity</p><h2>每日任务趋势</h2></div>
           <div className="ops-analytics-filters">
-            <label>范围<select value={days} onChange={(event) => setDays(Number(event.target.value))}>{[7, 14, 30].map((value) => <option key={value} value={value}>最近 {value} 天</option>)}</select></label>
-            <label>截至<input type="date" aria-label="统计截止日期" value={endDate || today()} max={today()} onInput={(event) => setEndDate(event.currentTarget.value)} /></label>
             <label>员工<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}><option value="">全部员工</option>{[...employeeOptions].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
             <button type="button" onClick={() => setRefresh((value) => value + 1)} disabled={state.status === "loading"}>刷新</button>
           </div>
         </div>
         <div className="ops-analytics-toolbar">
           <div className="ops-analytics-segments" aria-label="趋势指标">{Object.entries(metricLabels).map(([key, label]) => <button key={key} type="button" aria-pressed={metric === key} onClick={() => setMetric(key)}>{label}</button>)}</div>
-          <span>每天一个点 · 上海时间 · 点击日期查看当日分布</span>
+          <span>已加载最近30天 · 拖动或缩放时间轴 · 点击数据点查看当日分布</span>
         </div>
         {state.status === "loading" ? <p className="ops-analytics-empty" role="status">正在读取真实任务统计…</p> : null}
         {state.status === "error" ? <p className="ops-analytics-empty" role="alert">每日统计读取失败，请刷新重试。</p> : null}
@@ -70,35 +66,10 @@ export default function OpsTaskAnalyticsPanel({ employees = [] }) {
   );
 }
 
-export function DailyTrend({ daily, series, metric, selectedDate, onSelect }) {
-  const [hidden, setHidden] = useState([]);
-  const [hoveredDate, setHoveredDate] = useState("");
-  const visible = series.filter((item) => !hidden.includes(item.id));
-  const width = 1080, height = 250, left = 54, right = 18, top = 18, bottom = 34;
-  const plotWidth = width - left - right, plotHeight = height - top - bottom;
-  const peak = visible.reduce((max, item) => item.values.reduce((value, next) => Math.max(value, next), max), 1);
-  const step = Math.max(1, Math.ceil(peak / 4));
-  const ceiling = step * 4;
-  const x = (i) => left + i / Math.max(1, daily.length - 1) * plotWidth;
-  const y = (value) => top + plotHeight * (1 - value / ceiling);
-  const focusDate = hoveredDate || selectedDate;
-  const focusIndex = daily.findIndex((day) => day.date === focusDate);
-  const tooltip = (day, index) => <><strong>{day.date} · {metricLabels[metric]}</strong><ul>{visible.map((item) => <li key={item.id}><i style={{ background: item.color }} /><span>{item.label}</span><b>{count(item.values[index])} 次</b></li>)}</ul>{!visible.length ? <p>所有员工曲线已隐藏</p> : null}</>;
+export function DailyTrend({ daily, series, metric, onSelect, metricLabel = metricLabels[metric], unit = "次" }) {
   return <>
-    <div className="ops-analytics-legend" aria-label="点击图例显示或隐藏员工">{series.map((item) => <button key={item.id} type="button" aria-pressed={!hidden.includes(item.id)} onClick={() => setHidden((ids) => ids.includes(item.id) ? ids.filter((id) => id !== item.id) : [...ids, item.id])}><i style={{ background: item.color }} />{item.label}</button>)}</div>
-    {!series.length ? <p className="ops-analytics-empty">所选范围暂无{metricLabels[metric]}记录。</p> : <div className="ops-analytics-chart-scroll">
-      <svg className="ops-analytics-line" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`每日${metricLabels[metric]}，按数字员工区分`}>
-        <title>每日{metricLabels[metric]}，最多展示前 12 位员工，其余合并</title>
-        {Array.from({ length: 5 }, (_, i) => <g key={i}><line x1={left} x2={width - right} y1={y(i * step)} y2={y(i * step)} className="ops-analytics-grid" /><text x={left - 10} y={y(i * step) + 4} textAnchor="end">{count(i * step)}</text></g>)}
-        {daily.map((day, i) => <g key={day.date}><line x1={x(i)} x2={x(i)} y1={top} y2={height - bottom} className="ops-analytics-grid" />{(daily.length <= 14 || i % 3 === 0 || i === daily.length - 1) ? <text x={x(i)} y={height - 9} textAnchor="middle">{day.date.slice(5)}</text> : null}</g>)}
-        {visible.map((item) => <g key={item.id}><path fill="none" stroke={item.color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" d={smoothTrendPath(item.values.map((value, i) => ({ x: x(i), y: Number.isFinite(value) ? y(value) : NaN })))} />{item.values.map((value, i) => <circle key={i} cx={x(i)} cy={y(value)} r="3" fill="white" stroke={item.color} strokeWidth="1.5" />)}</g>)}
-        {daily.map((day, i) => <OpsChartTooltip key={`${metric}:${day.date}`} content={tooltip(day, i)} onOpenChange={(open) => setHoveredDate(open ? day.date : "")}>
-          {(props) => <rect {...props} aria-label={`${day.date} ${metricLabels[metric]}详情`} x={Math.max(left, x(i) - plotWidth / Math.max(1, daily.length - 1) / 2)} y={top} width={plotWidth / Math.max(1, daily.length - 1) * (i === 0 || i === daily.length - 1 ? 0.5 : 1)} height={plotHeight} fill={focusDate === day.date ? "rgba(57,124,246,0.08)" : "transparent"} onClick={() => onSelect(day.date)} />}
-        </OpsChartTooltip>)}
-      </svg>
-    </div>}
-    <div className="ops-analytics-day-detail" aria-live="polite">{focusIndex >= 0 ? <><b>{focusDate}</b>{visible.map((item) => <span key={item.id}><i style={{ background: item.color }} />{item.label} {count(item.values[focusIndex])}</span>)}</> : <span>悬停查看每天的员工任务量；点击下方日期也可选择当天。</span>}</div>
-    <div className="ops-analytics-dates" aria-label="选择一天查看分布">{daily.map((day, i) => <OpsChartTooltip key={`${metric}:${day.date}`} content={tooltip(day, i)}>{(props) => <button {...props} type="button" aria-label={`${day.date} ${metricLabels[metric]} ${day[metric]} 次，查看分布`} aria-pressed={selectedDate === day.date} onClick={() => onSelect(day.date)}>{day.date.slice(5)}</button>}</OpsChartTooltip>)}</div>
+    {!series.length ? <p className="ops-analytics-empty">所选范围暂无{metricLabel}记录。</p> : <OpsInteractiveChart categories={daily.map((day) => day.date)} series={series.map((item) => ({ name: item.label, type: "line", data: item.values, itemStyle: { color: item.color } }))} timeline unit={unit} onSelect={onSelect} label={`每日${metricLabel}，按数字员工区分`} />}
+    <p className="ops-boundary-note">点击图例显示或隐藏员工；拖动底部滑块平移、拖动两端缩放。图内滚轮平移，Ctrl + 滚轮缩放。缩放仅改变图表显示范围；下方区间汇总为已加载30天，点击数据点可查看当日分布。</p>
   </>;
 }
 

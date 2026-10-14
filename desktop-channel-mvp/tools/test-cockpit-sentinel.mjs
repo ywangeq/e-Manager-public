@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { transformWithEsbuild } from "vite";
 import { activityStates, cockpitSentinelActivity, completionSnapshot, hasNewCompletion, sentinelVisualState, sentinelOrbitalColor, sentinelOrbitalTreatment } from "../src/lib/cockpitSentinelState.js";
+import * as sentinelScale from "../shared/sentinel-scale.mjs";
 import { createOrbitExpansion } from "../src/lib/cockpitOrbitExpansion.js";
 
 const ready = { authenticated: true, taskPhase: "ready", goalPhase: "ready", automationPhase: "ready" };
@@ -73,7 +74,7 @@ const rendererFactory = (count, coreCount, onContextChange) => {
     return gpuLost?null:{width:405};
   },destroy:()=>gpuDestroyed++};
 };
-vm.runInNewContext(transformed.code, {module,exports:module.exports,require:id=>id.endsWith("cockpitOrbitExpansion.js")?{createOrbitExpansion}:id.endsWith("cockpitParticleRenderer.js")?{createCockpitParticleRenderer:rendererFactory}:{sentinelVisualState,sentinelOrbitalColor,sentinelOrbitalTreatment},document,devicePixelRatio:2,performance:{now:()=>now},matchMedia:()=>mediaQuery,ResizeObserver:Observer,IntersectionObserver:Observer,setTimeout:schedule,clearTimeout:(id)=>pending.delete(id),requestAnimationFrame:schedule,cancelAnimationFrame:(id)=>pending.delete(id)});
+vm.runInNewContext(transformed.code, {module,exports:module.exports,require:id=>id.endsWith("sentinel-scale.mjs")?sentinelScale:id.endsWith("cockpitOrbitExpansion.js")?{createOrbitExpansion}:id.endsWith("cockpitParticleRenderer.js")?{createCockpitParticleRenderer:rendererFactory}:{sentinelVisualState,sentinelOrbitalColor,sentinelOrbitalTreatment},document,devicePixelRatio:2,performance:{now:()=>now},matchMedia:()=>mediaQuery,ResizeObserver:Observer,IntersectionObserver:Observer,setTimeout:schedule,clearTimeout:(id)=>pending.delete(id),requestAnimationFrame:schedule,cancelAnimationFrame:(id)=>pending.delete(id)});
 const core = module.exports.createCockpitCore(canvas);
 assert.equal(canvas.width, 405, "DPR is bounded");
 assert.equal(pending.size, 1);
@@ -295,7 +296,7 @@ console.log('wake core preservation, all-ring scale, pause, replay, completion a
 const rendererSource=await readFile(new URL('../src/lib/cockpitParticleRenderer.js',import.meta.url),'utf8');
 assert.match(rendererSource,/kind > 1\.5 \? 1\.0 : orbitalPointScale/,'compact point scaling must exclude core grains');
 assert.match(rendererSource,/orbitalPointScale\.value = 1;[\s\S]*setRenderTarget\(coreReference\)/,'center reference must use original orbital footprint');
-assert.match(rendererSource,/baseline\.value = false;\s*points\.visible = true;\s*material\.uniforms\.orbitalPointScale\.value = Math\.min\(1,/,'compact scaling belongs only to the enhanced outer pass');
+assert.match(rendererSource,/baseline\.value = false;\s*points\.visible = true;\s*material\.uniforms\.orbitalPointScale\.value = Number\.isFinite\(fixedPointScale\) \? fixedPointScale : Math\.min\(1,/,'compact scaling belongs only to the enhanced outer pass');
 assert.match(rendererSource,/baseline\.value = true;[\s\S]*?points\.visible = false;[\s\S]*?setRenderTarget\(coreReference\)/,'center reference must exclude overlapping orbital light');
 assert.match(rendererSource,/baseline\.value = false;\s*points\.visible = true;/,'enhanced outer pass must restore orbital rendering');
 
@@ -378,3 +379,29 @@ assert.equal(wakeLifecycle(false,sharedWake).render(),1,'next login can wake onc
 const cockpitSource=await readFile(new URL('../src/components/PersonalCockpit.jsx',import.meta.url),'utf8');
 assert.equal((cockpitSource.match(/presentation=\{sentinelPresentation\}/g)||[]).length,2,'both window modes must share the same parent-owned presentation');
 console.log('shared session wake, view remount, explicit replay and logout boundary passed');
+
+// Zoom the real renderer engine in place; phase and GPU resources survive, grains stay fixed.
+let scalableFrame, scalableCreations = 0;
+let scalableWidth = 250;
+canvas.getBoundingClientRect = () => ({ width: scalableWidth, height: scalableWidth * 258 / 250 });
+const scalableFactory = (count, coreCount) => {
+  assert.equal(count, 20000); assert.equal(coreCount, 4800); scalableCreations++;
+  return { resize() {}, destroy() {}, render(x,y,z,time,opacity,radius,supplement,color,treatment,pointScale) {
+    scalableFrame = { time, radius, pointScale, visible: [...opacity].filter(a => a > .015).length }; return {width:1};
+  } };
+};
+const observerStart = observers.length;
+const scalableCore = module.exports.createCockpitCore(canvas, () => {}, scalableFactory, {scalable:true});
+scalableCore.configure({palette:"blue",material:"gpu",orbitExpansion:true,paused:true});
+const defaultZoomFrame = scalableFrame;
+for (const width of [400,625,150,250]) {
+  scalableWidth = width; observers[observerStart].callback();
+  assert.equal(scalableFrame.pointScale, sentinelScale.SENTINEL_POINT_SCALE);
+  assert.equal(scalableFrame.time, defaultZoomFrame.time, "paused resizing retains phase");
+  const expected = sentinelScale.sentinelParticleCount(width/250*100);
+  assert(Math.abs(scalableFrame.visible-expected)<450, `visible count ${scalableFrame.visible} tracks ${expected}`);
+  assert.equal(scalableFrame.radius, width*.39, "no fixed radius ceiling on collapsed zoom");
+}
+assert.equal(scalableCreations,1,"zoom never recreates GPU context");
+scalableCore.destroy();
+console.log("Scalable sentinel count, fixed grains, phase and GPU retention passed");

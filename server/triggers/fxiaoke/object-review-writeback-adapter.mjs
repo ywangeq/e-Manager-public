@@ -100,6 +100,7 @@ function createFxiaokeTriggerObjectReviewWritebackAdapter({
         action: "write_trigger_review_result",
         pathname: presetObject ? PRESET_UPDATE_PATH : CUSTOM_UPDATE_PATH,
         body: {
+          triggerApprovalFlow: false,
           triggerWorkFlow: false,
           data: {
             ...(presetObject ? { details: {} } : { skipDataStatusValidate: false }),

@@ -1,4 +1,5 @@
 import ScheduleTimeFields from "./ScheduleTimeFields";
+import ScheduleNotificationFields from "./ScheduleNotificationFields";
 import ScheduleStatus from "./ScheduleStatus";
 import { CalendarClock, Pause, Play, RefreshCw, Save, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -100,6 +101,7 @@ export default function EmployeeScheduleSheet({ employee, schedule, onClose, onR
         <label className="employee-schedule-form-row"><span>任务名称</span><input required maxLength={160} value={config.title} disabled={!editable || busy} onChange={event => edit("title", event.target.value)}/></label>
         <label className="employee-schedule-form-row"><span>执行要求</span><textarea required rows={7} maxLength={16384} value={config.taskInstruction} disabled={!editable || busy}
           placeholder="说明需要完成的工作、范围及总结要求；具体操作流程由员工已挂载的 Skill 提供。" onChange={event => edit("taskInstruction", event.target.value)}/></label>
+        <ScheduleNotificationFields policy={config.notificationPolicy} employee={employee} disabled={!editable || busy} onChange={value => edit("notificationPolicy", value)}/>
         <ScheduleTimeFields expression={config.schedule} timezone={config.timezone} disabled={!editable || busy} onChange={value => edit("schedule", value)}/>
         <div className="employee-schedule-sheet-fields">
           <label className="employee-schedule-form-row"><span>时区</span><input required value={config.timezone} disabled={!editable || busy} onChange={event => edit("timezone", event.target.value)}/></label>

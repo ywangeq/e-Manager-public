@@ -94,6 +94,9 @@ export function toolOwnerOptions(tools = []) {
 
 export function toolCanBindToEmployee(tool = {}, employee = {}) {
   if (tool.defaultEmployeeBindingPolicy !== "explicit_employee_enablement") return true;
+  // Explicit enablement never creates a default binding. Optional nonempty
+  // scope lists restrict eligibility; an empty scope is a shared Tool.
+  if (!(tool.boundEmployeeIds || []).length && !(tool.boundSkillIds || []).length) return true;
   if ((tool.boundEmployeeIds || []).includes(employee.id)) return true;
   const mountedSkillIds = new Set([
     ...(employee.basicSkillIds || []),

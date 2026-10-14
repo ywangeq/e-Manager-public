@@ -5,18 +5,19 @@ import ts from "typescript";
 import { createDesktopDeviceTools } from "../electron/desktop-device-tools.mjs";
 
 let identity = { actorKey: "one", actorVersion: 1, center: "https://center.invalid", associationGeneration: 1 };
-let enabled = true, starts = 0, stopped = 0;
+let enabled = true, starts = 0, stopped = 0, registrations = 0;
 const clients = [], displayed = [];
 const tools = createDesktopDeviceTools({ context: () => ({ ...identity }), available: async () => enabled,
   createAdapters: () => [{}], request: () => {}, onCompleted: (context, value) => displayed.push([context, value]),
   createClient: options => {
     const id = ++starts;
-    const client = { options, start: async () => {}, stop: async () => { stopped++; }, headers: () => ({ device: String(id) }) };
+    const client = { options, start: async () => {}, ensureRegistered: async () => {registrations++;}, stop: async () => { stopped++; }, headers: () => ({ device: String(id) }) };
     clients.push(client); return client;
   },
 });
 await Promise.all([tools.ensure(), tools.ensure()]);
 assert.equal(starts, 1);
+assert.equal(registrations, 0, "submission reuses the current connection without registration refresh");
 assert.deepEqual(tools.headers(), { device: "1" });
 clients[0].options.onCompleted("first");
 assert.equal(displayed.length, 1);
@@ -49,8 +50,8 @@ await new Promise(resolve => setImmediate(resolve));
 await racing.stop(); identity.actorKey = ""; release();
 assert.equal(await pending, null);
 
-// Exercise the actual main-process admission callback with an associated but
-// stale proof, rather than assuming status() refreshes CLI identity itself.
+// Main declares a registered capability; vendor authorization remains in the
+// CLI adapter, so help and explicit not-connected results remain reachable.
 const source = fs.readFileSync(new URL("../electron/main.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("main.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 let availability;
@@ -67,11 +68,11 @@ const admission = vm.createContext({ quitting: false, activeActorKey: "one", ser
     check: async () => { checks++; state = "authenticated"; }, status: async () => ({ state }),
   } });
 const available = vm.runInContext(`(${availability})`, admission);
-assert.equal(await available(), true); assert.equal(checks, 1);
+assert.equal(await available(), true); assert.equal(checks, 0);
 admission.feishuCliConnection.check = async () => { checks++; state = "disconnected"; };
-assert.equal(await available(), false, "failed or absent association cannot expose the Tool");
+assert.equal(await available(), true, "capability registration does not silently authorize vendor access");
 admission.quitting = true;
-assert.equal(await available(), false); assert.equal(checks, 2, "quit cannot access CLI");
+assert.equal(await available(), false); assert.equal(checks, 0, "registration cannot access CLI credentials");
 const diagnosticNode = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "recordDeviceReadDiagnostic");
 const saved = [];
 const diagnosticContext = vm.createContext({ Date, JSON, deviceReadDiagnostics: [], deviceDiagnosticWrite: Promise.resolve(),

@@ -32,6 +32,7 @@ export function useMyTasks(desktopApi, {
   const followingRef = useRef(new Set());
   const identityRef = useRef("");
   const actorIdentityRef = useRef("");
+  const retainedDetailsRef = useRef(new Map());
   const detailEpochRef = useRef(new Map());
   const detailSequenceRef = useRef(0);
   const detailTargetRevisionRef = useRef(new Map());
@@ -40,10 +41,17 @@ export function useMyTasks(desktopApi, {
   const expandedTaskIdRef = useRef("");
   const convergeDetailRef = useRef(() => {});
   const actorIdentity = authenticated ? String(actorContextVersion || "preview") : "";
-  if (actorIdentityRef.current !== actorIdentity) actorIdentityRef.current = actorIdentity;
+  if (actorIdentityRef.current !== actorIdentity) {actorIdentityRef.current = actorIdentity;retainedDetailsRef.current.clear();}
   detailsRef.current = details;
   pageRef.current = page;
   expandedTaskIdRef.current = expandedTaskId;
+
+  const retainDetail = useCallback(task => {
+    if (!task?.id || !task.employeeId || !actorIdentityRef.current) return () => {};
+    const key = detailKey(task), token = Symbol("selected-detail");
+    retainedDetailsRef.current.set(key, {task, token});
+    return () => {if (retainedDetailsRef.current.get(key)?.token === token) retainedDetailsRef.current.delete(key);};
+  }, []);
 
   const performRefresh = useCallback(async () => {
     if (!authenticated) return EMPTY_PAGE;
@@ -82,6 +90,7 @@ export function useMyTasks(desktopApi, {
     });
     const taskIds = new Set(result.page.tasks.map((task) => task.id));
     const taskKeys = new Set(result.page.tasks.map(detailKey));
+    for (const [key, {task}] of retainedDetailsRef.current) {taskKeys.add(key);taskIds.add(task.id);}
     for (const cache of [detailEpochRef.current, detailTargetRevisionRef.current]) {
       for (const key of cache.keys()) if (!taskKeys.has(key)) cache.delete(key);
     }
@@ -202,7 +211,7 @@ export function useMyTasks(desktopApi, {
     await refresh();
   }, [desktopApi, phase, refresh]);
 
-  const loadDetail = useCallback(async (task) => {
+  const loadDetail = useCallback(async (task, { force = false } = {}) => {
     if (!task?.id || !authenticated) return null;
     const requestActorIdentity = actorIdentityRef.current;
     const taskKey = detailKey(task);
@@ -216,7 +225,7 @@ export function useMyTasks(desktopApi, {
       [task.id]: { ...current[task.id], phase: "loading", error: "", stale: false, syncing: true },
     }));
     const result = desktopApi?.getMyTaskDetail
-      ? await desktopApi.getMyTaskDetail({ employeeId: task.employeeId, taskId: task.id })
+      ? await desktopApi.getMyTaskDetail({ employeeId: task.employeeId, taskId: task.id, force })
         .catch(() => ({ ok: false, status: "network_unavailable" }))
       : { ok: true, detail: previewMyTaskDetail(task) };
     if (!currentRead()) return null;
@@ -456,6 +465,7 @@ export function useMyTasks(desktopApi, {
   }), [page]);
 
   return {
+    actorIdentity,
     busy: ["loading", "saving"].includes(phase),
     cancel,
     cancelingTaskIds,
@@ -468,6 +478,7 @@ export function useMyTasks(desktopApi, {
     feedbackStates,
     inspectArtifact,
     loadDetail,
+    retainDetail,
     observeTaskEvent,
     open,
     page,

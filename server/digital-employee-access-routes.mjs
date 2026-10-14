@@ -460,7 +460,7 @@ function safeDesktopTools(tools = [], toolCatalog = []) {
       const catalogTool = toolCatalog.find(item => item.id === toolId);
       // Bindings own enablement and explicit overrides; the catalog owns default connection metadata.
       const declaredCredentialMode = cleanId(tool?.credentialMode || catalogTool?.credentialMode).replaceAll("-", "_");
-      const supportedCredentialModes = new Set(["current_user_bearer", "center_current_user_lease", "device_session_refresh", "device_local_cli", "employee_app_lease"]);
+      const supportedCredentialModes = new Set(["current_user_bearer", "center_current_user_lease", "device_session_refresh", "device_local_cli", "device_local_current_user", "employee_app_lease"]);
       const structuredCurrentUserBearer = declaredCredentialMode === "current_user_bearer";
       // Compatibility for bindings created before identityModes was projected to Desktop.
       const legacyCurrentUserBearer = !declaredCredentialMode && (

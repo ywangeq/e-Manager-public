@@ -2,7 +2,7 @@ import { automationDigest } from "./agent-runtime/personal-automation-contract.m
 
 const TOOL_ID = "personal-automations";
 const NAME = "personal_automations";
-const ACTIONS = ["create","list","detail","pause","resume","disable"];
+const ACTIONS = ["create","list","detail","pause","resume","disable","reauthorize"];
 const fail = code => ({ok:false,status:"blocked",toolId:TOOL_ID,error:code});
 
 // A Center application-service adapter. The shared Runtime only dispatches this Tool.
@@ -15,16 +15,17 @@ export function createPersonalAutomationTool({service,session,task,idempotentEff
   const authorize = async () => scheduled ? service.authorizeScheduledRun(session,taskId)
     : {task:await service.authorizeConversation(session,taskId)};
   const referenceTime = now();
+  const executionLocation=service.executionOwner?.(task.employeeId)==="device" ? "由Group本机在线触发，退出或休眠不补跑" : "由Center按现有个人自动化规则触发";
   return {
     toolDefinitions: () => [{type:"function",name:NAME,strict:false,
-      description:scheduled ? "查看、暂停或禁用当前用户的定时安排。根据执行结果自主判断是否还需要后续唤醒；目标已经达到时，可以禁用相关安排。list查看可管理安排，detail读取当前状态和revision；automationId省略时使用本次运行所属安排。暂停和禁用只停止后续唤醒，不取消已开始的任务。" : `管理当前用户的个人定时任务。本轮 Center 参考 UTC 时间：${referenceTime}。相对时间以此为基准，不沿用历史对话日期；expiresAt 必须晚于实际创建时的服务器时间。用户明确要求定时、提醒或周期执行时创建；每轮对话最多创建一个。executionInstruction 只写每次要做的业务工作及授权/停止边界，不包含创建或管理定时任务的指令，不能扩大权限。时间使用带毫秒的 UTC ISO 时间，timezone 为 IANA 时区；先澄清缺少的频率、时区或结束边界。只有成功回执才能声称已安排。修改前 list/detail 取得 revision。禁用不取消已经创建的执行任务。`,
+      description:scheduled ? "查看、暂停或禁用当前用户的定时安排。根据执行结果自主判断是否还需要后续唤醒；目标已经达到时，可以禁用相关安排。list查看可管理安排，detail读取当前状态和revision；automationId省略时使用本次运行所属安排。暂停和禁用只停止后续唤醒，不取消已开始的任务。" : `管理当前用户的个人定时任务。${executionLocation}。reauthorize仅在用户明确确认使用当前调用权限继续原规则时调用；保留规则ID、时间、次数、指令和历史，不能自动确认权限变化。本轮 Center 参考 UTC 时间：${referenceTime}。相对时间以此为基准，不沿用历史对话日期；expiresAt 必须晚于实际创建时的服务器时间。用户明确要求定时、提醒或周期执行时创建；每轮对话最多创建一个。executionInstruction 只写每次要做的业务工作及授权/停止边界，不包含创建或管理定时任务的指令，不能扩大权限。时间使用带毫秒的 UTC ISO 时间，timezone 为 IANA 时区；先澄清缺少的频率、时区或结束边界。只有成功回执才能声称已安排。修改前 list/detail 取得 revision。禁用不取消已经创建的执行任务。`,
       parameters:{type:"object",additionalProperties:false,required:["action"],properties:{
         action:{type:"string",enum:actions},automationId:{type:"string"},expectedRevision:{type:"integer",minimum:1},
         ...(!scheduled ? {executionInstruction:{type:"string",minLength:1,maxLength:8000},
           intervalSeconds:{type:"integer",minimum:60,maximum:2592000},startAt:{type:"string"},expiresAt:{type:"string"},
           maxRuns:{type:"integer",minimum:1,maximum:1000},timezone:{type:"string"}} : {}),
       }}}],
-    safeToolCatalog: () => [{name:NAME,description:scheduled ? "查看或停止当前用户的定时安排" : "创建和管理当前用户的个人定时任务"}],
+    safeToolCatalog: () => [{name:NAME,description:scheduled ? "查看或停止当前用户的定时安排" : "创建和管理当前用户的个人定时任务；仅用户明确确认当前调用权限时可reauthorize原规则，保留历史和定时安排"}],
     safeActivityDescriptor: () => ({kind:"tool",subjectId:TOOL_ID,actionCode:"personal_automation.manage"}),
     runtimeStatus: () => ({toolId:TOOL_ID,status:"ready"}),
     async execute(call,options = {}) {

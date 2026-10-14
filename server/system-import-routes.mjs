@@ -4,9 +4,6 @@ import {
   normalizeSystemImportSkillId,
   portablePackageBoundary,
 } from "./system-import-skill-catalog.mjs";
-import {
-  createSkillAgentPreReviewService,
-} from "./skill-agent-pre-review.mjs";
 import { analyzePackageInput, packageIntakeBoundary } from "./skill-package-intake.mjs";
 import { createBusinessGroupResolver } from "./system-import-business-groups.mjs";
 import { createSystemImportDraftFactory } from "./system-import-draft-factory.mjs";
@@ -31,12 +28,8 @@ import {
   statusForReviewedJob,
   workflowEffectForReviewDecision,
 } from "./system-import-review-helpers.mjs";
-import {
-  loadSystemImportStore,
-  persistSystemImportStore,
-  restoreSystemImportSnapshot as restorePersistedSystemImportSnapshot,
-  systemImportSnapshot as createSystemImportSnapshot,
-} from "./system-import-state-store.mjs";
+import { createSystemImportGovernanceRepository } from "./system-import-governance-repository.mjs";
+
 import { isDraftSkillVersion, resolveMvpSkillVersion } from "./skill-version-helpers.mjs";
 import { normalizeExternalEmployeeDeclaration } from "./external-employee-runtime-declaration.mjs";
 import {
@@ -79,6 +72,7 @@ const forbiddenDataWarning =
 const packageReferenceOnlyWarning =
   "No package content was received; only sourceRef was recorded, so Agent pre-review will block until SKILL.md or manifest material is available.";
 export function createSystemImportHandlers({
+  allowSkillPackageUploads = true,
   assetPackageDownloadStore,
   basicSkills,
   businessSkills,
@@ -97,21 +91,19 @@ export function createSystemImportHandlers({
   systemImportStorePath = "",
   evaluationDatasetStorePath = "",
 }) {
-  const systemImportState = loadSystemImportStore(systemImportStorePath);
-  const importJobs = new Map(Object.entries(systemImportState.importJobs || {}));
-  const skillEmployeeReviews = new Map(Object.entries(systemImportState.skillEmployeeReviews || {}));
-  const mvpSkillPublications = new Map(Object.entries(systemImportState.mvpSkillPublications || {}));
-  const publishedBusinessSkills = new Map(Object.entries(systemImportState.publishedBusinessSkills || {}));
-  const runtimeSkillProjections = new Map(Object.entries(systemImportState.runtimeSkillProjections || {}));
-  const digitalEmployeeReviews = new Map(Object.entries(systemImportState.digitalEmployeeReviews || {}));
-  const mvpDigitalEmployeeStates = new Map(Object.entries(systemImportState.mvpDigitalEmployeeStates || {}));
-  const catalogSkillReviewStates = new Map(Object.entries(systemImportState.catalogSkillReviewStates || {}));
-  const governedSkillById = new Map([...basicSkills, ...businessSkills].map((skill) => [skill.id, skill]));
-  publishedBusinessSkills.forEach((skill, skillId) => governedSkillById.set(skillId, skill));
   const currentPreReviewWorkers = () => {
     const items = getPreReviewWorkers();
     return Array.isArray(items) ? items : preReviewWorkers;
   };
+  const governanceRepository = createSystemImportGovernanceRepository({
+    storePath: systemImportStorePath, initialSkills: [...basicSkills, ...businessSkills],
+    cleanList, cleanText, draftId, getPreReviewWorkers: currentPreReviewWorkers,
+  });
+  const { importJobs, skillEmployeeReviews, mvpSkillPublications, publishedBusinessSkills,
+    runtimeSkillProjections, digitalEmployeeReviews, mvpDigitalEmployeeStates,
+    catalogSkillReviewStates, governedSkillById, skillAgentPreReview,
+    persist: persistSystemImportState, snapshot: systemImportSnapshot,
+    restore: restoreSystemImportSnapshot } = governanceRepository;
   const workerById = () => new Map(currentPreReviewWorkers().map((worker) => [worker.id, worker]));
   const workerByLane = () => new Map(currentPreReviewWorkers().map((worker) => [worker.lane, worker]));
   const {
@@ -148,14 +140,6 @@ export function createSystemImportHandlers({
     requirePermission,
     sendJson,
     unsafePayload,
-  });
-  const skillAgentPreReview = createSkillAgentPreReviewService({
-    cleanList,
-    cleanText,
-    draftId,
-    initialExecutions: systemImportState.agentPreReviewExecutions || {},
-    initialQualityEvents: systemImportState.agentPreReviewQualityEvents || {},
-    getPreReviewWorkers: currentPreReviewWorkers,
   });
   const skillEmployeeReviewHandlers = createSkillEmployeeReviewHandlers({
     basicSkills,
@@ -209,7 +193,7 @@ export function createSystemImportHandlers({
   if (loadedStateMigration.changed || publishedSkillReconciliation.changed) {
     const persistResult = persistSystemImportState();
     if (!persistResult.ok) {
-      console.warn(`[system-import] failed to persist loaded state migration: ${persistResult.error || "unknown_error"}`);
+      throw new Error("system_import_store_migration_commit_failed");
     }
   }
   async function handle(req, res, url) {
@@ -284,8 +268,8 @@ export function createSystemImportHandlers({
   async function createSkillManifestImport(req, res) {
     const session = requirePermission(req, res, "system-imports:edit");
     if (!session) return undefined;
-    const previousState = systemImportSnapshot();
     const input = await readJsonBody(req);
+    const previousState = systemImportSnapshot();
     const unsafeKeys = findUnsafePayloadKeys(input);
     if (unsafeKeys.length) return unsafePayload(res, unsafeKeys);
 
@@ -366,8 +350,8 @@ export function createSystemImportHandlers({
   async function createSkillUpdateImport(req, res) {
     const session = requirePermission(req, res, "system-imports:edit");
     if (!session) return undefined;
-    const previousState = systemImportSnapshot();
     const input = await readJsonBody(req);
+    const previousState = systemImportSnapshot();
     const unsafeKeys = findUnsafePayloadKeys(input);
     if (unsafeKeys.length) return unsafePayload(res, unsafeKeys);
 
@@ -418,6 +402,7 @@ export function createSystemImportHandlers({
         contractVersion: "system-import-job.v1",
       });
     }
+    if (!allowSkillPackageUploads) return sendJson(res, 503, { ok: false, error: "skill_package_uploads_paused" });
     const packageAnalysis = analyzePackageInput(input, sourceRef);
     const packageIntake = packageIntakeBoundary(input, sourceRef, packageAnalysis);
     if (!packageAnalysis.received || !packageAnalysis.unpacked || !packageAnalysis.manifestParsed) {
@@ -556,8 +541,8 @@ export function createSystemImportHandlers({
   async function createExternalDigitalEmployeeImport(req, res) {
     const session = requirePermission(req, res, "system-imports:edit");
     if (!session) return undefined;
-    const previousState = systemImportSnapshot();
     const input = await readJsonBody(req);
+    const previousState = systemImportSnapshot();
     const unsafeKeys = findUnsafePayloadKeys(input);
     if (unsafeKeys.length) return unsafePayload(res, unsafeKeys);
 
@@ -569,6 +554,9 @@ export function createSystemImportHandlers({
     const isSystemLevel = level === "系统级";
     const isHarnessUpload = /upload_harness/i.test(intakeMode);
     const isSkillUploadHarness = /skill_upload_harness/i.test(intakeMode);
+    if (!allowSkillPackageUploads && (input.packageFile || input.packageContent || isHarnessUpload)) {
+      return sendJson(res, 503, { ok: false, error: "skill_package_uploads_paused" });
+    }
     const packageAnalysis = analyzePackageInput(input, sourceRef);
     const packageIntake = packageIntakeBoundary(input, sourceRef, packageAnalysis);
     const employeeDeclaration = normalizeExternalEmployeeDeclaration(input.employeeDeclaration || {});
@@ -715,8 +703,8 @@ export function createSystemImportHandlers({
   async function createRequirementImport(req, res) {
     const session = requirePermission(req, res, "system-imports:edit");
     if (!session) return undefined;
-    const previousState = systemImportSnapshot();
     const input = await readJsonBody(req);
+    const previousState = systemImportSnapshot();
     const unsafeKeys = findUnsafePayloadKeys(input);
     if (unsafeKeys.length) return unsafePayload(res, unsafeKeys);
 
@@ -815,8 +803,8 @@ export function createSystemImportHandlers({
   async function reviewImportJob(req, res, jobId) {
     const session = requirePermission(req, res, "system-imports:edit");
     if (!session) return undefined;
-    const previousState = systemImportSnapshot();
     const input = await readJsonBody(req);
+    const previousState = systemImportSnapshot();
     const unsafeKeys = findUnsafePayloadKeys(input);
     if (unsafeKeys.length) return unsafePayload(res, unsafeKeys);
 
@@ -1074,56 +1062,6 @@ export function createSystemImportHandlers({
     };
     importJobs.set(jobId, job);
     return job;
-  }
-
-  function persistSystemImportState() {
-    return persistSystemImportStore({
-      storePath: systemImportStorePath,
-      importJobs,
-      skillEmployeeReviews,
-      mvpSkillPublications,
-      publishedBusinessSkills,
-      runtimeSkillProjections,
-      digitalEmployeeReviews,
-      mvpDigitalEmployeeStates,
-      catalogSkillReviewStates,
-      skillAgentPreReview,
-      cleanText,
-    });
-  }
-
-  function systemImportSnapshot() {
-    return {
-      ...createSystemImportSnapshot({
-        importJobs,
-        skillEmployeeReviews,
-        mvpSkillPublications,
-        publishedBusinessSkills,
-        runtimeSkillProjections,
-        digitalEmployeeReviews,
-        mvpDigitalEmployeeStates,
-        catalogSkillReviewStates,
-        skillAgentPreReview,
-      }),
-      governedSkills: Object.fromEntries(governedSkillById.entries()),
-    };
-  }
-
-  function restoreSystemImportSnapshot(snapshot = {}) {
-    restorePersistedSystemImportSnapshot({
-      snapshot,
-      importJobs,
-      skillEmployeeReviews,
-      mvpSkillPublications,
-      publishedBusinessSkills,
-      runtimeSkillProjections,
-      digitalEmployeeReviews,
-      mvpDigitalEmployeeStates,
-      catalogSkillReviewStates,
-      skillAgentPreReview,
-    });
-    governedSkillById.clear();
-    Object.entries(snapshot.governedSkills || {}).forEach(([skillId, skill]) => governedSkillById.set(skillId, skill));
   }
 
   function migrateLoadedSystemImportState() {

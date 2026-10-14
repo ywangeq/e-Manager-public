@@ -52,7 +52,7 @@ function createConversationDisplayCache({
   }
 
   async function initializeOnce() {
-    if (!encryption.isAvailable()) {
+    if (!(await encryption.isAvailable())) {
       blockedReason = "encryption_unavailable";
       return readiness();
     }
@@ -69,7 +69,11 @@ function createConversationDisplayCache({
           const envelope = await decryptEnvelope(rawRecord.encryptedPayload);
           assertRecordIntegrity(rawRecord, envelope);
           records.set(rawRecord.cacheKeyHash, { ...rawRecord, envelope });
-        } catch {
+        } catch (error) {
+          if (error?.code === "encryption_unavailable") {
+            records.clear(); blockedReason = "encryption_unavailable";
+            return readiness();
+          }
           changed = true;
           degradedReason = "encrypted_record_invalid";
         }
@@ -193,13 +197,8 @@ function createConversationDisplayCache({
       const actorDigest = requiredDigest(actorSubjectDigest, "actorSubjectDigest");
       const ready = await initialize();
       if (!ready.available) {
-        // Without decryption there is no safe way to select one actor, so logout clears the cache file.
-        records.clear();
-        await persistence.save([]);
-        initialized = false;
-        blockedReason = "";
-        degradedReason = "";
-        return cacheStatus("cleared");
+        // A temporarily locked keychain must not erase another actor's history.
+        return cacheStatus(ready.status);
       }
       for (const [key, record] of records) {
         if (record.envelope.actorSubjectDigest === actorDigest) records.delete(key);
@@ -263,14 +262,14 @@ function createConversationDisplayCache({
   }
 
   async function encryptEnvelope(envelope) {
-    if (!encryption.isAvailable()) throw cacheError("encryption_unavailable");
+    if (!(await encryption.isAvailable())) throw cacheError("encryption_unavailable");
     const encrypted = await encryption.encrypt(JSON.stringify(envelope));
     if (typeof encrypted !== "string" || !encrypted) throw cacheError("encryption_failed");
     return encrypted;
   }
 
   async function decryptEnvelope(encryptedPayload) {
-    if (!encryption.isAvailable()) throw cacheError("encryption_unavailable");
+    if (!(await encryption.isAvailable())) throw cacheError("encryption_unavailable");
     const decrypted = await encryption.decrypt(encryptedPayload);
     if (typeof decrypted !== "string" || !decrypted) throw cacheError("decryption_failed");
     const parsed = JSON.parse(decrypted);
@@ -312,7 +311,7 @@ function createConversationDisplayCache({
   };
 }
 
-function createEncryptedConversationDisplayCacheFilePersistence({ filePath } = {}) {
+function createEncryptedConversationDisplayCacheFilePersistence({ filePath, contractVersion = CACHE_FILE_CONTRACT } = {}) {
   const value = String(filePath || "").trim();
   if (!value) throw new TypeError("conversation display cache persistence requires filePath");
   const targetPath = path.resolve(value);
@@ -321,7 +320,7 @@ function createEncryptedConversationDisplayCacheFilePersistence({ filePath } = {
       try {
         const payload = JSON.parse(await readFile(targetPath, "utf8"));
         if (!isPlainObject(payload) || hasUnknownFields(payload, FILE_FIELDS) ||
-          payload.contractVersion !== CACHE_FILE_CONTRACT || !Array.isArray(payload.records)) {
+          payload.contractVersion !== contractVersion || !Array.isArray(payload.records)) {
           throw cacheError("cache_file_invalid");
         }
         return payload.records;
@@ -334,7 +333,7 @@ function createEncryptedConversationDisplayCacheFilePersistence({ filePath } = {
       if (!Array.isArray(records)) throw new TypeError("conversation display cache records must be an array");
       await mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 });
       const temporaryPath = `${targetPath}.tmp`;
-      const payload = JSON.stringify({ contractVersion: CACHE_FILE_CONTRACT, records }, null, 2);
+      const payload = JSON.stringify({ contractVersion, records }, null, 2);
       await writeFile(temporaryPath, payload, { encoding: "utf8", mode: 0o600 });
       await chmod(temporaryPath, 0o600);
       await rename(temporaryPath, targetPath);

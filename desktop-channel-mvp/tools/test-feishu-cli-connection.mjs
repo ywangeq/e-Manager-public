@@ -58,6 +58,11 @@ auth.identities.user.tokenStatus = "valid";
 failure = Object.assign(new Error("private-cli-error"), { code: "feishu_cli_missing" });
 await adapter.connect();
 assert.equal((await adapter.status()).state, "not_configured");
+for (const [code,state] of [['cli_not_configured','configuration_required'],['cli_authorization_required','disconnected'],['cli_permission_denied','permission_denied']]) {
+  failure=Object.assign(new Error('private-cli-error'),{code});await adapter.connect();
+  assert.equal((await adapter.status()).state,state);
+  assert.equal(JSON.stringify(await adapter.status()).includes('private-cli-error'),false);
+}
 failure = new Error("private-cli-error");
 await adapter.connect();
 assert.equal((await adapter.status()).state, "unavailable");

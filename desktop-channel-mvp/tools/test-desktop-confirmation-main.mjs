@@ -4,6 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { CONFIRMATION_DELIVERY_MESSAGE } from "../electron/desktop-confirmation-outbox.mjs";
 import { deliverToolConfirmation, readConfirmationDeliveryResponse } from "../electron/desktop-confirmation-delivery.mjs";
+import { awaitAbortableOperation } from "../shared/abortable-operation.mjs";
 import { createAssistantActivityStreamParser, createAssistantTaskStreamParser,
   createDesktopSandboxBindingStreamParser, stripDesktopSandboxBindingEvents } from "../shared/desktop-assistant-activity.mjs";
 
@@ -31,7 +32,7 @@ let releaseCalendar, calendarReady = false, deviceEnsureCalls = 0;
 const calendarInitialized = new Promise(resolve => { releaseCalendar = resolve; });
 const sender = {isDestroyed:()=>false,send:()=>{}};
 const context = vm.createContext({
-  URL, AbortController, TextDecoder, queueMicrotask, CONFIRMATION_DELIVERY_MESSAGE,
+  URL, AbortController, AbortSignal, awaitAbortableOperation, TextDecoder, queueMicrotask, CONFIRMATION_DELIVERY_MESSAGE,
   activeActorKey:reference.actorKey, activeActorContextVersion:1, serverUrl:reference.centerOrigin,
   conversationHistoryBootstrap:{sessions:{[reference.employeeId]:{sessionId:reference.sessionId}}},
   mainWindow:{isDestroyed:()=>false,webContents:sender}, confirmationRecoveryPromise:null,
@@ -102,4 +103,27 @@ network=[];
 context.toolCredentialsForEmployee=async()=>{context.serverUrl="https://other-center.invalid";return {};};
 await assert.rejects(context.sendDesktopAssistant({sender},input),/(actor|context)_changed/);
 assert.equal(network.length,0,"Center change during credential resolution cannot send to a different Center");
+context.serverUrl=reference.centerOrigin;
+network=[];
+let latePreparation;
+context.toolCredentialsForEmployee=()=>new Promise(resolve=>{latePreparation=resolve;});
+let preparationDeadline;
+context.AbortSignal={any:AbortSignal.any.bind(AbortSignal),timeout:milliseconds=>{
+  assert.equal(milliseconds,30_000);preparationDeadline=new AbortController();return preparationDeadline.signal;
+}};
+const waiting=context.sendDesktopAssistant({sender},input);
+await new Promise(resolve=>setImmediate(resolve));
+preparationDeadline.abort();
+await assert.rejects(waiting,/desktop_assistant_preparation_timeout/);
+latePreparation([]);await new Promise(resolve=>setImmediate(resolve));
+assert.equal(network.length,0,"late preparation cannot submit a task after its deadline");
+assert.equal(context.desktopAssistantRequestControllers.size,0);
+const credentialFunction=ast.statements.find(item=>ts.isFunctionDeclaration(item)&&item.name?.text==='toolCredentialsForEmployee').getText(ast);
+const credentialReads=[];
+const credentialContext=vm.createContext({credentialTransportAllowed:()=>true,cleanEmployeeId:String,activeActorKey:'actor-a',
+  desktopEmployeeToolIds:new Map([['employee-a',new Map([['sandbox-exec',''],['device-cli','device_local_current_user'],['dataflow-rest-api','device_session_refresh'],['hr','center_current_user_lease'],['legacy','current_user_bearer']])]]),
+  temporaryToolCredentials:{authorizationFor:async input=>{credentialReads.push(input.toolId);return 'Bearer fixture';}}});
+vm.runInContext(credentialFunction,credentialContext);
+assert.deepEqual(JSON.parse(JSON.stringify(await credentialContext.toolCredentialsForEmployee('employee-a'))),[{toolId:'legacy',authorization:'Bearer fixture'}]);
+assert.deepEqual(credentialReads,['legacy'],'only explicitly legacy Bearer bindings read the encrypted temporary store');
 console.log("Desktop main confirmation: persist-before-send, actual IPC binding, status-first restart, original-task handoff and actor/session fences passed");

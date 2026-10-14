@@ -82,7 +82,7 @@ function createIdempotentEffectService({ repository } = {}) {
 
   async function commitOutcome(request, repositoryContext, outcome) {
     if (outcome.status === "unknown") {
-      return markUnknown(request, repositoryContext, outcome.safeResultCode);
+      return markUnknown(request, repositoryContext, outcome.safeResultCode, outcome.receiptPayload);
     }
     const receipt = await repository.commitOperationReceiptWithLease({
       ...repositoryContext,
@@ -99,11 +99,12 @@ function createIdempotentEffectService({ repository } = {}) {
     return normalized;
   }
 
-  async function markUnknown(request, repositoryContext, safeResultCode) {
+  async function markUnknown(request, repositoryContext, safeResultCode, receiptPayload = null) {
     const receipt = await repository.markPreparedOperationUnknownWithLease({
       ...repositoryContext,
       ...operationReceiptIdentity(request),
       safeResultCode,
+      receiptPayload,
     });
     if (!receipt) throw ownershipLostError();
     const normalized = requireMatchingReceipt(receipt, request);

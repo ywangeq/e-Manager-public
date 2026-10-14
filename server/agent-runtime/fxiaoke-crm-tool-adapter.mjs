@@ -131,7 +131,7 @@ function endpointFor(action) {
 
 function requestPayload(action, input) {
   if (action === "describe_current_object") {
-    return { includeNull: true, includeDetail: true, data: { apiName: input.objectApiName } };
+    return { includeNull: true, data: { apiName: input.objectApiName, includeDetail: true } };
   }
   if (action === "read_current_object") {
     return {

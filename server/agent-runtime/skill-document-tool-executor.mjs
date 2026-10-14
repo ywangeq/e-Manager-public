@@ -1,3 +1,4 @@
+import { readRuntimeDocument } from "../skill-runtime-document.mjs";
 // Prompt projection only: the task's frozen dependency context remains authoritative.
 const TOOL_NAME = "runtime__readSkillDocument";
 const TOOL_ID = "runtime-skill-documents";
@@ -11,28 +12,33 @@ function prepareSkillDocumentContext(dependencyContext, delegate = null, authori
   const callableSkills = (dependencyContext.callableSkills || []).filter((skill) => allowed.has(skill.id)).map((skill) => {
     const entries = [];
     if (allowed.has(skill.id)) {
-      if (skill.runtimeInstructions?.content) entries.push(["SKILL.md", skill.runtimeInstructions]);
+      if ((skill.runtimeInstructions?.content || skill.runtimeInstructions?.contentRef)) entries.push(["SKILL.md", skill.runtimeInstructions]);
       for (const reference of skill.runtimeReferences || []) {
-        if (reference.path && reference.content) entries.push([reference.path, reference]);
+        if (reference.path && (reference.content !== undefined || reference.contentRef)) entries.push([reference.path, reference]);
       }
     }
     const version = String(skill.version || "");
     const { runtimeInstructions, runtimeReferences, ...details } = structuredClone(skill);
-    const referenceIndex = (runtimeReferences || []).filter(value => value.path && value.content)
-      .map(value => ({ documentPath: value.path, characterCount: value.content.length,
+    const referenceIndex = (runtimeReferences || []).filter(value => value.path && (value.content !== undefined || value.contentRef))
+      .map(value => ({ documentPath: value.path, characterCount: value.characterCount ?? value.content.length,
         sourceTruncated: value.truncated === true }));
     const skillDetails = { ...details, runtimeReferences: referenceIndex };
+    const metadataContent=JSON.stringify(skillDetails);
+    const navigationOnly=JSON.stringify(referenceIndex).length>DEFAULT_PAGE_CHARS;
+    const entryDetails={...details,runtimeReferences:navigationOnly?[]:referenceIndex,
+      referenceIndex:{documentPath:"skill-details.json",readTool:TOOL_NAME,referenceCount:referenceIndex.length,
+        characterCount:metadataContent.length,navigationOnly}};
     // Metadata-only Skills remain discoverable without inventing executable instructions.
-    entries.push(["skill-details.json", { content: JSON.stringify(skillDetails) }]);
-    documents.set(skill.id, { version, details: skillDetails,
-      entries: new Map(entries.map(([path, value]) => [path, structuredClone(value)])) });
+    entries.push(["skill-details.json", { content: metadataContent }]);
+    documents.set(skill.id, { version, details: entryDetails,
+      referenceIndex, entries: new Map(entries.map(([path, value]) => [path, structuredClone(value)])) });
     return {
       id: skill.id, name: skill.name, version,
       description: String(skill.description || "").slice(0, 240),
       ...(String(skill.description || "").length > 240 ? { descriptionTruncated: true } : {}),
       activationPolicy: skill.activationPolicy,
       runtimeExecutionProfile: skill.runtimeExecutionProfile ? { mode: skill.runtimeExecutionProfile.mode } : null,
-      runtimeInstructions: { documentPath: runtimeInstructions?.content ? "SKILL.md" : "skill-details.json", readTool: TOOL_NAME },
+      runtimeInstructions: { documentPath: (runtimeInstructions?.content || runtimeInstructions?.contentRef) ? "SKILL.md" : "skill-details.json", readTool: TOOL_NAME },
     };
   });
   if (!documents.size) return { dependencyContext: { ...dependencyContext, callableSkills }, toolExecutor: delegate };
@@ -41,7 +47,7 @@ function prepareSkillDocumentContext(dependencyContext, delegate = null, authori
   }
   const definition = {
     type: "function", name: TOOL_NAME, strict: true,
-    description: "Read reviewed instructions or a reference from a callable Skill's frozen task version. Choose a relevant Skill, read its directory-declared entry documentPath first, then only needed references. This read does not execute a Skill or authorize business Tools. Continue with nextOffset when a page is incomplete.",
+    description: "Read reviewed instructions or a reference from a callable Skill's frozen task version. Read its entry first, then only needed references. Large reference directories return entry navigation plus a paged complete index in skill-details.json; no reference is removed. This read does not execute a Skill or authorize business Tools. Continue with nextOffset when a page is incomplete.",
     parameters: {
       type: "object", additionalProperties: false,
       properties: {
@@ -94,15 +100,31 @@ function prepareSkillDocumentContext(dependencyContext, delegate = null, authori
       const document = skill.entries.get(args.documentPath);
       const offset = args.offset ?? 0;
       const maxChars = args.maxChars ?? DEFAULT_PAGE_CHARS;
-      if (!document || !Number.isSafeInteger(offset) || offset < 0 || offset > document.content.length ||
+      if (!document) return failure();
+      let content;
+      try { content = readRuntimeDocument(document); }
+      catch { return { ok: false, status: "failed", toolId: TOOL_ID, error: "skill_document_unavailable" }; }
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > content.length ||
         !Number.isSafeInteger(maxChars) || maxChars < 1 || maxChars > MAX_PAGE_CHARS) return failure();
-      const end = Math.min(document.content.length, offset + maxChars);
+      const end = Math.min(content.length, offset + maxChars);
+      const entryDetails = structuredClone(skill.details);
+      if (args.documentPath === "SKILL.md" && offset === 0 && entryDetails.referenceIndex.navigationOnly) {
+        const linked = new Set();
+        for (const match of content.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
+          let target;
+          try { target = decodeURIComponent(match[1].split(/[?#]/, 1)[0]).replace(/^(?:\.\.?\/)+/, ""); } catch { continue; }
+          if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
+          const candidates = skill.referenceIndex.filter(ref => ref.documentPath === target || ref.documentPath.endsWith("/" + target));
+          if (candidates.length === 1) linked.add(candidates[0].documentPath);
+        }
+        entryDetails.runtimeReferences = skill.referenceIndex.filter(ref => linked.has(ref.documentPath));
+      }
       return {
         ok: true, status: "completed", toolId: TOOL_ID, skillId: args.skillId,
         version: skill.version, documentPath: args.documentPath, contentHash: document.contentHash || "",
-        content: document.content.slice(offset, end), offset,
-        ...(args.documentPath === "SKILL.md" && offset === 0 ? { skillDetails: structuredClone(skill.details) } : {}),
-        totalCharacters: document.content.length, nextOffset: end < document.content.length ? end : null,
+        content: content.slice(offset, end), offset,
+        ...(args.documentPath === "SKILL.md" && offset === 0 ? { skillDetails: entryDetails } : {}),
+        totalCharacters: content.length, nextOffset: end < content.length ? end : null,
         sourceTruncated: document.truncated === true,
       };
     },

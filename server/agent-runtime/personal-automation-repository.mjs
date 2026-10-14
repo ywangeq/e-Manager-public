@@ -77,6 +77,38 @@ export function createPersonalAutomationRepository({ database, submitTaskInTrans
   function list(scope) {
     return database.prepare("SELECT * FROM personal_automations WHERE tenant_scope=? AND actor_issuer=? AND actor_subject_digest=? ORDER BY automation_id LIMIT 100").all(...scopeArgs(scope)).map(decode);
   }
+  function migrateAuthorization(definition, authorizationScopeDigest) {
+    if (!/^[a-f0-9]{64}$/.test(authorizationScopeDigest)) throw automationError("personal_automation_request_invalid");
+    return transaction(() => {
+      const current = get(definition, definition.automationId);
+      if (!current || current.revision !== definition.revision || current.scopeDigest !== definition.scopeDigest) throw automationError("personal_automation_revision_conflict");
+      if (current.authorizationScopeDigest) {
+        if (current.authorizationScopeDigest !== authorizationScopeDigest) throw automationError("personal_automation_authorization_changed");
+        return current;
+      }
+      const row = database.prepare("SELECT definition_json FROM personal_automations WHERE automation_id=?").get(current.automationId);
+      const saved = JSON.parse(row.definition_json);
+      database.prepare("UPDATE personal_automations SET definition_json=? WHERE automation_id=? AND definition_json=? AND revision=?")
+        .run(JSON.stringify({...saved, authorizationScopeDigest}), current.automationId, row.definition_json, current.revision);
+      return get(definition, current.automationId);
+    });
+  }
+  function reauthorize(definition, expectedRevision, authorization, now) {
+    automationInteger(expectedRevision,1,Number.MAX_SAFE_INTEGER);automationTimestamp(now);
+    return transaction(() => {
+      const current=get(definition,definition.automationId);
+      if(!current)throw automationError("personal_automation_not_found");
+      if(current.revision!==expectedRevision)throw automationError("personal_automation_revision_conflict");
+      if(["disabled","exhausted"].includes(current.state))throw automationError("personal_automation_terminal");
+      if(isBusy(current))throw automationError("personal_automation_busy");
+      const row=database.prepare("SELECT definition_json FROM personal_automations WHERE automation_id=?").get(current.automationId);
+      const saved=JSON.parse(row.definition_json);
+      const state=current.state==="attention_required" ? "active" : current.state;
+      database.prepare("UPDATE personal_automations SET definition_json=?,revision=revision+1,state=?,reason_code='',cursor_after=? WHERE automation_id=?")
+        .run(JSON.stringify({...saved,...authorization}),state,current.state==="attention_required" && now>current.cursorAfter ? now : current.cursorAfter,current.automationId);
+      return get(definition,current.automationId);
+    });
+  }
   function change(scope, id, expectedRevision, action, now) {
     automationInteger(expectedRevision, 1, Number.MAX_SAFE_INTEGER); automationTimestamp(now);
     if (!["pause", "resume", "disable"].includes(action)) throw automationError("personal_automation_action_invalid");
@@ -95,6 +127,37 @@ export function createPersonalAutomationRepository({ database, submitTaskInTrans
   function candidates(limit = 100) {
     if (!enabled) return [];
     return database.prepare("SELECT * FROM personal_automations WHERE state='active' ORDER BY cursor_after,automation_id LIMIT ?").all(automationInteger(limit,1,500)).map(decode);
+  }
+  // Delivery registration only. Canonical tasks own execution; this ledger
+  // neither schedules manual work nor changes periodic slots/counts/cursors.
+  function manualDelivery(scope, id, taskId) {
+    const current=get(scope,id);
+    if(!current)return null;
+    const row=database.prepare("SELECT task_id FROM personal_automation_notifications WHERE automation_id=? AND task_id=?").get(id,taskId);
+    const task=row ? readTask(taskId,current.tenantScope) : null;
+    return task && ["tenantScope","actorIssuer","actorSubjectDigest","employeeId"].every(key=>task[key]===current[key]) ? task : null;
+  }
+  function isBusy(definition) {
+    const periodic=definition.lastTaskId && readTask(definition.lastTaskId,definition.tenantScope);
+    if(periodic && !TERMINAL_TASK_STATES.has(periodic.status))return true;
+    return database.prepare(`SELECT 1 FROM personal_automation_notifications n JOIN execution_tasks t ON t.tenant_scope=? AND t.task_id=n.task_id
+      WHERE n.automation_id=? AND t.actor_issuer=? AND t.actor_subject_digest=? AND t.employee_id=? AND t.status NOT IN ('completed','failed','blocked','rejected','canceled','timed_out','lost') LIMIT 1`).get(definition.tenantScope,definition.automationId,definition.actorIssuer,definition.actorSubjectDigest,definition.employeeId)!==undefined;
+  }
+  function submitManual(definition, submission, now) {
+    if(!enabled)throw automationError("personal_automation_not_active");
+    automationTimestamp(now);
+    return transaction(()=>{
+      const current=get(definition,definition.automationId);
+      if(!current || current.revision!==definition.revision)throw automationError("personal_automation_revision_conflict");
+      if(submission.tenantScope!==current.tenantScope || submission.actorIssuer!==current.actorIssuer || submission.actorSubjectDigest!==current.actorSubjectDigest ||
+        submission.employeeId!==current.employeeId || submission.employeeVersion!==current.employeeVersion || submission.sourceSystemId!=="desktop-device-channel" ||
+        submission.executionInputRef?.kind!=="transcript_entry" || submission.providerTimeoutPolicy.taskExecutionTotalMs>current.budget.taskExecutionTotalMs)
+        throw automationError("personal_automation_submission_invalid");
+      if(!manualDelivery(current,current.automationId,submission.taskId) && isBusy(current))throw automationError("personal_automation_busy");
+      const result=submitTaskInTransaction(submission);
+      database.prepare("INSERT OR IGNORE INTO personal_automation_notifications VALUES(?,?,'pending_delivery',?,NULL)").run(current.automationId,result.task.taskId,now);
+      return result;
+    });
   }
   function advance(definition, now, submission = null, selectedSlot = null, {skipDueSlot = false} = {}) {
     if (!enabled) throw automationError("personal_automation_not_active");
@@ -116,7 +179,7 @@ export function createPersonalAutomationRepository({ database, submitTaskInTrans
       if (selectedSlot && (selectedSlot > now || latestIntervalSlot({...current,afterExclusive:current.cursorAfter,throughInclusive:selectedSlot}) !== selectedSlot)) throw automationError("personal_automation_submission_invalid");
       const previous = current.lastTaskId ? readTask(current.lastTaskId, current.tenantScope) : null;
       if (current.lastTaskId && !previous) throw automationError("personal_automation_task_missing");
-      const busy = previous && !TERMINAL_TASK_STATES.has(previous.status);
+      const busy = isBusy(current);
       let result = null;
       if (slot && !busy) {
         if (!submission) return null; // Preparation is required before a due slot can advance.
@@ -138,6 +201,13 @@ export function createPersonalAutomationRepository({ database, submitTaskInTrans
       .run(reasonCode, definition.automationId, definition.revision);
   }
   function reconcile(now) {
+    // Resolve requested manual deliveries from canonical terminal state, without
+    // executing or replaying anything. Pending registrations are never public.
+    database.prepare(`UPDATE personal_automation_notifications SET status=(SELECT t.status FROM execution_tasks t JOIN personal_automations a ON a.tenant_scope=t.tenant_scope
+      WHERE a.automation_id=personal_automation_notifications.automation_id AND t.task_id=personal_automation_notifications.task_id AND t.actor_issuer=a.actor_issuer AND t.actor_subject_digest=a.actor_subject_digest AND t.employee_id=json_extract(a.definition_json,'$.employeeId')),created_at=?
+      WHERE status='pending_delivery' AND EXISTS (SELECT 1 FROM execution_tasks t JOIN personal_automations a ON a.tenant_scope=t.tenant_scope
+        WHERE a.automation_id=personal_automation_notifications.automation_id AND t.task_id=personal_automation_notifications.task_id AND t.actor_issuer=a.actor_issuer AND t.actor_subject_digest=a.actor_subject_digest AND t.employee_id=json_extract(a.definition_json,'$.employeeId')
+        AND t.status IN ('completed','failed','blocked','rejected','canceled','timed_out','lost'))`).run(now);
     // Reconcile every run, including older runs beyond a previous batch limit.
     for (const row of database.prepare(`SELECT r.automation_id,r.tenant_scope,r.task_id FROM personal_automation_runs r
       JOIN execution_tasks t ON t.tenant_scope=r.tenant_scope AND t.task_id=r.task_id
@@ -162,15 +232,15 @@ export function createPersonalAutomationRepository({ database, submitTaskInTrans
   function notifications(scope) {
     return database.prepare(`SELECT n.automation_id AS automationId,n.task_id AS taskId,n.status,n.created_at AS createdAt,n.read_at AS readAt
       FROM personal_automation_notifications n JOIN personal_automations a ON a.automation_id=n.automation_id
-      WHERE a.tenant_scope=? AND a.actor_issuer=? AND a.actor_subject_digest=? ORDER BY n.created_at DESC LIMIT 100`).all(...scopeArgs(scope));
+      WHERE a.tenant_scope=? AND a.actor_issuer=? AND a.actor_subject_digest=? AND n.status IN ('completed','failed','blocked','rejected','canceled','timed_out','lost') ORDER BY (n.read_at IS NULL) DESC,n.created_at DESC,n.task_id DESC LIMIT 100`).all(...scopeArgs(scope));
   }
   function markRead(scope, id, taskId, now) {
     if (!get(scope,id)) throw automationError("personal_automation_not_found");
-    database.prepare("UPDATE personal_automation_notifications SET read_at=coalesce(read_at,?) WHERE automation_id=? AND task_id=?").run(automationTimestamp(now),id,automationId(taskId));
+    database.prepare("UPDATE personal_automation_notifications SET read_at=coalesce(read_at,?) WHERE automation_id=? AND task_id=? AND status IN ('completed','failed','blocked','rejected','canceled','timed_out','lost')").run(automationTimestamp(now),id,automationId(taskId));
   }
   function forTask(task) {
     const row = database.prepare("SELECT a.* FROM personal_automations a JOIN personal_automation_runs r ON r.automation_id=a.automation_id WHERE r.tenant_scope=? AND r.task_id=?").get(task.tenantScope, task.taskId);
     return decode(row);
   }
-  return Object.freeze({enabled,create,get,list,change,candidates,advance,hold,reconcile,detail,notifications,markRead,forTask});
+  return Object.freeze({enabled,create,get,list,migrateAuthorization,reauthorize,change,candidates,advance,hold,reconcile,detail,notifications,markRead,forTask,submitManual,manualDelivery,isBusy});
 }

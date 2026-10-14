@@ -3,6 +3,7 @@ import { Code2, KeyRound, Layers3, Link2, RadioTower, Search, ShieldCheck } from
 import { useEffect, useMemo, useState } from "react";
 import { DetailGrid, SkillChips } from "../ConsolePrimitives";
 import { fetchToolBindingRequests, postToolBindingRequest } from "../../lib/controlPlane";
+import { isDefaultReadOperationGroup } from "../../lib/toolOperationDefaults";
 import {
   canonicalEnterpriseToolId,
   DEFAULT_FEISHU_TOOL_DISPLAY_NAME,
@@ -299,7 +300,7 @@ function operationGroupsForRow(row = {}) {
 
 function defaultAllowedOperations(row = {}) {
   return operationGroupsForRow(row)
-    .filter((group) => group.defaultEnabled)
+    .filter(isDefaultReadOperationGroup)
     .flatMap((group) => group.operations || [])
     .map((operation) => operation.id);
 }
@@ -492,9 +493,7 @@ export default function EmployeeToolsPanel({
         safeSummary: expectedImpact.trim() || "只开放管理员明确选择的 API operation；目标平台 RBAC 继续负责业务权限判定。",
         permissionBoundary: `仅允许 operation allowlist 中的 ${allowedOperations.length} 项操作；业务权限由当前用户的目标平台 RBAC 判定。`,
         credentialBoundary: row.credentialBoundaries[0] || "current-user credential",
-        writebackBoundary: allowedOperations.length
-          ? `仅允许当前受管合同中已选择的 ${allowedOperations.length} 个写 operation；未登记 operation 禁止执行。`
-          : "未开放写 operation；合同中的安全 HTTP method 仍按只读策略执行。",
+        writebackBoundary: row.catalogTool?.writebackBoundary || row.writebackBoundaries[0] || "none",
       });
       await refreshRequestsAfterChange();
       setRequestState({ state: "saved", message: data.status === "applied" ? "操作权限已生效。" : "操作权限申请已提交审批。" });
@@ -686,7 +685,7 @@ export default function EmployeeToolsPanel({
               <ShieldCheck size={16} />
               <span>
                 <strong>{row.name} 操作权限</strong>
-                <small>默认只读；Tool 治理管理员按 operation 配置可用范围，DataFlow RBAC 与本次用户指令仍独立校验。</small>
+                <small>默认只读；Tool 治理管理员按 operation 配置可用范围，目标系统 RBAC 与本次用户指令仍独立校验。</small>
               </span>
             </div>
             <div className="employee-tool-operation-list">
@@ -701,14 +700,14 @@ export default function EmployeeToolsPanel({
                     role="switch"
                     aria-checked={checked}
                     onClick={() => toggleOperationGroup(row, group)}
-                    disabled={group.defaultEnabled || !canManage || requestState.state === "saving"}
-                    title={group.defaultEnabled ? "默认查询基线不可关闭" : "切换该 operation 组"}
+                    disabled={isDefaultReadOperationGroup(group) || !canManage || requestState.state === "saving"}
+                    title={isDefaultReadOperationGroup(group) ? "默认查询基线不可关闭" : "切换该 operation 组"}
                   >
                     <span>
                       <strong>{group.label}</strong>
                       <small>{(group.operations || []).map((operation) => operation.label).join(" / ")}</small>
                     </span>
-                    <span className={`status-pill ${group.defaultEnabled ? "good" : "warn"}`}>{group.risk}</span>
+                    <span className={`status-pill ${isDefaultReadOperationGroup(group) ? "good" : "warn"}`}>{group.risk}</span>
                     <ToolSwitch checked={checked} />
                   </button>
                 );

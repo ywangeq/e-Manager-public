@@ -38,6 +38,7 @@ import { ProjectGroupWorkspace } from "./components/ProjectGroupWorkspace.jsx";
 import { EmployeeTaskFeed } from "./components/EmployeeTaskFeed.jsx";
 import { EmployeeConversationSheet } from "./components/EmployeeConversationSheet.jsx";
 import { PersonalCockpit } from "./components/PersonalCockpit.jsx";
+import { EnterpriseLoginProgress } from "./components/EnterpriseLoginProgress.jsx";
 import { employeeFeedCards, employeeFeedConfirmations } from "./lib/employeeTaskFeed.js";
 import { claimToolConfirmationSubmission, toolConfirmationPresentation } from "./lib/toolConfirmationPresentation.js";
 import { employeeCharacterFor, registeredEmployeeCharacterFor } from "./data/employeeCharacters.js";
@@ -125,6 +126,8 @@ export function App() {
   const [systemStatus, setSystemStatus] = useState({ connected: false, authenticated: false });
   const [previewAuthenticated, setPreviewAuthenticated] = useState(false);
   const [authError, setAuthError] = useState("");
+  const [authPhase, setAuthPhase] = useState(desktopApi ? "checking" : "idle");
+  const authPhaseRevision = useRef(0);
   const [attachments, setAttachments] = useState([]);
   const [attachmentFeedback, setAttachmentFeedback] = useState(null);
   const [materialPreparation, setMaterialPreparation] = useState(null);
@@ -252,7 +255,14 @@ export function App() {
       const status = await refreshSystemStatus();
       if (status.authenticated) await refreshCatalog();
     });
+    const removeLoginStateListener = desktopApi?.onLoginStateChanged?.((state) => {
+      authPhaseRevision.current += 1;
+      setAuthPhase(state.phase || "idle");
+      if (state.error) setAuthError(state.error);
+    });
     const removeLoginErrorListener = desktopApi?.onLoginError?.((state) => {
+      authPhaseRevision.current += 1;
+      setAuthPhase("idle");
       setAuthError(state.message || "企业认证页加载失败");
       updateChannelStatus("blocked", "认证连接受阻", 12000);
     });
@@ -381,6 +391,7 @@ export function App() {
       removeWindowListener?.();
       removeStatusListener?.();
       removeLoginErrorListener?.();
+      removeLoginStateListener?.();
       removeMaterialProgressListener?.();
       removeAssistantActivityListener?.();
       removeAssistantTaskListener?.();
@@ -615,7 +626,14 @@ export function App() {
 
   async function refreshSystemStatus() {
     if (!desktopApi) return { connected: false, authenticated: false };
+    const phaseRevision = authPhaseRevision.current;
     const next = await desktopApi.getSystemStatus().catch(() => ({ connected: false, authenticated: false }));
+    const loginState = next.authenticated ? { phase: "idle" } : await desktopApi.getLoginState?.().catch(() => ({ phase: "idle" }));
+    if (phaseRevision !== authPhaseRevision.current) return next;
+    setAuthPhase(loginState?.phase || "idle");
+    if (!next.authenticated && !next.connected && loginState?.phase !== "waiting") {
+      setAuthError("无法确认登录状态，请检查管理系统连接后重试");
+    }
     setSystemStatus(next);
     if (next.authenticated) {
       setAuthError("");
@@ -709,6 +727,8 @@ export function App() {
 
   async function openLogin() {
     setAuthError("");
+    authPhaseRevision.current += 1;
+    setAuthPhase(desktopApi ? "waiting" : "idle");
     updateChannelStatus("attention", "等待企业认证");
     if (!desktopApi) {
       setPreviewAuthenticated(true);
@@ -722,6 +742,7 @@ export function App() {
     }
     const result = await desktopApi.openLogin().catch(() => ({ opened: false }));
     if (!result?.opened) {
+      setAuthPhase("idle");
       setAuthError(result?.error || "无法打开企业认证，请检查管理系统连接");
       updateChannelStatus("blocked", "认证连接受阻", 12000);
     }
@@ -730,6 +751,8 @@ export function App() {
   async function handleLogout() {
     if (loggingOut) return;
     setLoggingOut(true);
+    authPhaseRevision.current += 1;
+    setAuthPhase("idle");
     setAuthError("");
     sessionGenerationRef.current += 1;
     const result = desktopApi
@@ -769,7 +792,9 @@ export function App() {
     setConversations({});
     loadedHistoryRevisionRef.current.clear();
     updateChannelStatus("blocked", "等待企业认证");
-    if (!result?.ok || result.serverRevoked === false) {
+    if (["desktop_cli_logout_cleanup_failed", "desktop_local_logout_cleanup_failed"].includes(result?.error)) {
+      setAuthError("本机授权清理未完成，登录保持阻断。请在应用菜单选择“退出登录”重试。");
+    } else if (!result?.ok || result.serverRevoked === false) {
       setAuthError("桌面端已退出；企业中心暂时不可达，中心会话将按原有效期失效。");
     }
     setLoggingOut(false);
@@ -1682,7 +1707,7 @@ export function App() {
       if (typeof text === "string" && text.trim()) setInputText(text);
       setEmployeeConversationOpen(true);
       return true;
-    }} key={`cockpit-actor-${Number(systemStatus.actorContextVersion || 0)}-${authenticated}`} expanded={expanded} authenticated={authenticated} actor={actor} authError={authError} onLogin={openLogin} onLogout={handleLogout} desktopApi={desktopApi} employees={employees} bootstrapReady={catalogSync.phase === "success"} catalogPhase={catalogSync.phase} onRefreshCatalog={refreshCatalog} myTasks={myTasks} />
+    }} key={`cockpit-actor-${Number(systemStatus.actorContextVersion || 0)}-${authenticated}`} expanded={expanded} authenticated={authenticated} authPhase={authPhase} actor={actor} authError={authError} onLogin={openLogin} onLogout={handleLogout} desktopApi={desktopApi} employees={employees} bootstrapReady={catalogSync.phase === "success"} catalogPhase={catalogSync.phase} onRefreshCatalog={refreshCatalog} myTasks={myTasks} />
       {expanded && authenticated && employeeConversationOpen ? <EmployeeConversationSheet employee={selectedEmployee} onClose={() => { setEmployeeConversationOpen(false); setPendingInteractionId(""); setPendingInteractionNotice(""); if (workspaceEmployeeId && selectedEmployee.id !== workspaceEmployeeId) { selectEmployee(workspaceEmployeeId); setInputText(workspaceDraftRef.current); } }}>{pendingInteractionNotice ? <p role="status">{pendingInteractionNotice}</p> : null}{employeeConversationContent()}<input ref={fileInputRef} className="visually-hidden" type="file" multiple onChange={handleBrowserFileChange} /></EmployeeConversationSheet> : null}
     </>;
   }
@@ -1728,7 +1753,7 @@ export function App() {
           </header>
 
           {!authenticated ? (
-            <EnterpriseAuthGate isDesktop={environment.isDesktop} error={authError} onLogin={openLogin} />
+            authPhase !== "idle" ? <section className="auth-gate"><EnterpriseLoginProgress phase={authPhase} /></section> : <EnterpriseAuthGate isDesktop={environment.isDesktop} error={authError} onLogin={openLogin} />
           ) : (
             employeeConversationContent()
           )}

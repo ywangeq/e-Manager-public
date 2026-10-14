@@ -1,9 +1,10 @@
-import { createDeviceReadCenterServices } from "./agent-runtime/device-read-center-services.mjs";
-import { createDeviceReadRoutes } from "./device-read-routes.mjs";
+import { createGroupStudioSessionService } from "./group-studio-session-service.mjs";
+import { createHrTrainingCallbackAuthorization } from "./triggers/hr-training-callback-authorization.mjs";
+import { projectEffectiveDigitalEmployees } from "./effective-digital-employee-projection.mjs";
+import { createDeviceExecutionCenterServices } from "./agent-runtime/device-execution-center-services.mjs";
+import { createDeviceExecutionRoutes } from "./device-execution-routes.mjs";
 import { requireAdmissionTaskMatch } from "./digital-employee-chat/route-support.mjs";
 import { groupStudioRoleSkills } from "./group-studio-role-config.mjs";
-import { conciseWorkItemTitle } from "./work-item-display.mjs";
-import { groupPlanningInputSnapshot, readGroupPlanningInputSnapshot } from "./agent-runtime/group-planning-input-v1.mjs";
 import { createGroupDeliveryAcceptance } from "./agent-runtime/group-delivery-acceptance.mjs";
 import { createLocalTestFrontend } from "./auth/local-test-frontend.mjs";
 import { createGroupReviewOpinionReader } from "./agent-runtime/group-review-opinion-reader.mjs";
@@ -20,6 +21,7 @@ import { runtimePermissionDigest } from "./digital-employee-chat/route-support.m
 import { checkPublishedSkillHarnesses } from "./published-skill-harness-preflight.mjs";
 import { createGroupArtifactDependencyGate } from "./agent-runtime/group-artifact-dependency-gate.mjs";
 import crypto from "node:crypto";
+import { taskBoundSkills } from "./skill-publication-task-bindings.mjs";
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -39,6 +41,7 @@ import {
   departmentGovernance,
   enterpriseTools,
   enterpriseToolBuiltinMigrations,
+  enterpriseToolBuiltinOperationExtensions,
   externalAuditRequests,
   personnel,
   preReviewWorkers as aiPreReviewWorkers,
@@ -170,6 +173,7 @@ import { createDesktopSandboxDispatchTransportHandlers } from "./agent-runtime/d
 import { createDesktopTaskArtifactStagingTransportHandlers } from "./agent-runtime/desktop-task-artifact-staging-transport.mjs";
 import { createDeviceTaskArtifactStagingService } from "./agent-runtime/device-task-artifact-staging-service.mjs";
 import { createSandboxExecToolPrepareService } from "./agent-runtime/sandbox-exec-tool-prepare-service.mjs";
+import { sandboxTaskArtifactRefs } from "./agent-runtime/sandbox-task-artifact-projection.mjs";
 import {
   createManagedSandboxEphemeralExecutionInputStore,
   createManagedSandboxExecutionBoundary,
@@ -215,6 +219,7 @@ import { createTaskArtifactService } from "./agent-runtime/task-artifact-service
 import { createArtifactRetentionCleanupCoordinator } from
   "./agent-runtime/artifact-retention-cleanup-coordinator.mjs";
 import { createTaskWorkspaceManager } from "./agent-runtime/task-workspace-manager.mjs";
+import { createFeishuNotificationSender } from "./channels/feishu/notification-sender.mjs";
 import { createScheduleRuntimeComposition } from "./agent-runtime/schedule-runtime-composition.mjs";
 import { createGovernedScheduleRegistry } from "./agent-runtime/governed-schedule-registry.mjs";
 import { createScheduleCancellationCoordinator } from "./agent-runtime/schedule-cancellation-coordinator.mjs";
@@ -313,10 +318,8 @@ import { createGroupRunCoordinator } from "./agent-runtime/group-run-coordinator
 import { createGroupExecutionContext } from "./agent-runtime/group-execution-context-v1.mjs";
 import { createGroupArtifactDeliveryAuthorizer } from "./agent-runtime/group-artifact-delivery-authorizer.mjs";
 import { createGroupTaskExecutor } from "./agent-runtime/group-task-executor.mjs";
-import { safeGroupRequestErrorCode } from "./agent-runtime/group-execution-errors.mjs";
-import { projectGroupPlannerDisplay } from "./agent-runtime/group-planner-display-v1.mjs";
 import { createReferenceTaskAdmissionService } from "./agent-runtime/reference-task-admission-service.mjs";
-import { groupContentDigest, groupContractError } from "./agent-runtime/group-contracts-v1.mjs";
+import { groupContentDigest } from "./agent-runtime/group-contracts-v1.mjs";
 import { evaluateDigitalEmployeeEntitlement } from "./digital-employee-entitlement.mjs";
 import { createOpsDiagnosisTaskService } from "./agent-runtime/ops-diagnosis-task-service.mjs";
 import { createPersonnelGovernanceHandlers } from "./personnel/governance-routes.mjs";
@@ -327,6 +330,7 @@ import { projectProviderCredentials, projectProviderRoutes } from "./provider-co
 import { createProviderCredentialSecretStore } from "./provider-connection-store.mjs";
 import { createFxiaokeCrmCredentialStore } from "./agent-runtime/fxiaoke-crm-vault.mjs";
 import { createFxiaokeCrmServiceClient } from "./agent-runtime/fxiaoke-crm-service-client.mjs";
+import { createPrivateUpstreamDiagnosticCipher } from "./agent-runtime/private-upstream-diagnostic.mjs";
 import {
   fxiaokeCrmCredentialsConfigured,
   readFxiaokeCrmCredentials,
@@ -649,6 +653,7 @@ const toolAssetRepository = createToolAssetRepository({
 });
 toolAssetRepository.seedBuiltins(enterpriseTools);
 for (const migration of enterpriseToolBuiltinMigrations) toolAssetRepository.addBuiltins(migration);
+for (const extension of enterpriseToolBuiltinOperationExtensions) toolAssetRepository.extendBuiltinOperations(extension);
 const toolAssetHandlers = createToolAssetHandlers({
   repository: toolAssetRepository, requireSession, readJsonBody, sendJson,
   connectionOptions: toolConnectionAuthority.options,
@@ -733,7 +738,7 @@ const groupMaterialReferenceService = createGroupMaterialReferenceService({
   materialIntakeService: desktopMaterialIntakeService,
   referenceRepository: runtimeTaskPersistence.taskMaterialBindingRepository,
   taskRepository: runtimeTaskPersistence.repository,
-  resolveEmployee: (employeeId) => currentDigitalEmployees().find((employee) => employee.id === employeeId) || null,
+  resolveEmployee: (employeeId) => currentExecutionEmployees().find((employee) => employee.id === employeeId) || null,
   canInvokeEmployee: ({ session, employee, channelId }) => evaluateDigitalEmployeeEntitlement({ employee, session, channelId }).callable,
   runtimeSessionKey,
 });
@@ -756,7 +761,7 @@ const reusableArtifactMaterialService = createReusableArtifactMaterialService({
 const triggerSubmissionService = createTriggerEventSubmissionService({
   bindingRegistry: triggerBindingRegistry,
   executionTaskRepository: runtimeTaskPersistence.repository,
-  resolveEmployee: (employeeId) => currentDigitalEmployees().find((item) => item.id === employeeId) || null,
+  resolveEmployee: (employeeId) => currentExecutionEmployees().find((item) => item.id === employeeId) || null,
   resolveProviderTimeoutPolicy: ({ employee }) => providerTimeoutPolicyForRoute(
     currentAiProviderRoutes().find((route) => route.id === (
       employee.modelBinding?.providerRouteId ||
@@ -773,7 +778,7 @@ const triggerSubmissionService = createTriggerEventSubmissionService({
 });
 const triggerTaskInputResolver = createTriggerTaskInputResolver({
   bindingRegistry: triggerBindingRegistry,
-  resolveEmployee: (employeeId) => currentDigitalEmployees().find((item) => item.id === employeeId) || null,
+  resolveEmployee: (employeeId) => currentExecutionEmployees().find((item) => item.id === employeeId) || null,
   taskDefinitionRegistry: triggerTaskDefinitionRegistry,
   tenantScope: TRIGGER_TENANT_SCOPE,
   triggerEventRepository: triggerPersistence.repository,
@@ -792,6 +797,10 @@ const triggerWebhookHandlers = createTriggerWebhookHandlers({
   resolveBindingSecret: (binding) => process.env[binding.secretEnvName] || "",
   sendJson,
   submissionService: triggerSubmissionService,
+});
+const { isAllowedHrTrainingContextUrl, isAllowedHrTrainingCallbackUrl,
+  currentHrTrainingCallbackAuthorization, hrTrainingCallbackAuthorizationDigest } = createHrTrainingCallbackAuthorization({
+  triggerBindingRegistry, triggerTaskDefinitionRegistry, currentDigitalEmployees, deriveTriggerServerKey,
 });
 const triggerCapabilityRunHandlers = createTriggerCapabilityRunHandlers({
   bindingRegistry: triggerBindingRegistry,
@@ -834,10 +843,12 @@ const fxiaokeCrmCredentialStore = createFxiaokeCrmCredentialStore({
   keyPath: process.env.FXIAOKE_CRM_SECRET_KEY_PATH || path.join(LOCAL_DATA_DIR, ".fxiaoke-crm-secret-key"),
   storePath: FXIAOKE_CRM_CREDENTIAL_STORE_PATH,
 });
+const crmUpstreamDiagnosticCipher = createPrivateUpstreamDiagnosticCipher(deriveTriggerServerKey("crm-upstream-diagnostic.encryption.v1"));
 const fxiaokeCrmServiceClient = createFxiaokeCrmServiceClient({
   baseUrl: process.env.FXIAOKE_CRM_BASE_URL || "https://open.fxiaoke.com",
   credentialProvider: () => fxiaokeCrmCredentialStore.getCredentials() ||
     readFxiaokeCrmCredentials(process.env),
+  sealDiagnostic: crmUpstreamDiagnosticCipher.seal,
 });
 const triggerManagementHandlers = createTriggerManagementHandlers({
   businessLocatorRepository: triggerBusinessLocatorRepository,
@@ -983,7 +994,7 @@ const opsUsageHandlers = createOpsUsageHandlers({
 });
 const opsDiagnosisTaskService = createOpsDiagnosisTaskService({
   repository: runtimeTaskPersistence.repository,
-  resolveEmployee: (employeeId) => currentDigitalEmployees().find((item) => item.id === employeeId) || null,
+  resolveEmployee: (employeeId) => currentExecutionEmployees().find((item) => item.id === employeeId) || null,
   resolveProviderTimeoutPolicy: ({ employee }) => providerTimeoutPolicyForRoute(
     currentAiProviderRoutes().find((route) => route.id === (
       employee.modelBinding?.providerRouteId || employee.runtimeBinding?.providerRouteId ||
@@ -1130,6 +1141,7 @@ const desktopSandboxExecToolPrepareService = createSandboxExecToolPrepareService
   capabilityGrantService: desktopSandboxCapabilityGrants,
   dispatchService: desktopSandboxDispatchService,
   executionInputs: desktopSandboxExecutionInputs,
+  readCompletedArtifacts:context=>sandboxTaskArtifactRefs({repository:runtimeTaskPersistence.repository,...context}),
 });
 const desktopSandboxDispatchContextResolver = createDesktopSandboxDispatchContextResolver({
   tenantScope: process.env.SESSION_FOUNDATION_TENANT_SCOPE,
@@ -1321,8 +1333,9 @@ const currentUserToolCredentialLeaseService = createCurrentUserToolCredentialLea
 const runtimeToolCapabilities = createRuntimeToolCapabilities({ projectRoot, assetRepository: toolAssetRepository,
   connectionAuthority: toolConnectionAuthority, feishuEmployeeAppTokenLeaseService, managedReferenceCatalogStore });
 const managedOpenApiTools = runtimeToolCapabilities.descriptors;
-const deviceReadServices = runtimeTaskPersistence.repository.deviceReads ? createDeviceReadCenterServices({
-  repository: runtimeTaskPersistence.repository, operations: runtimeToolCapabilities.deviceReadOperations(),
+const deviceExecutionServices = runtimeTaskPersistence.repository.deviceReads ? createDeviceExecutionCenterServices({
+  idempotentEffectService: runtimeTaskPersistence.idempotentEffectService, operationReceiptProjector: runtimeTaskPersistence.operationReceiptProjector,
+  repository: runtimeTaskPersistence.repository, operations: runtimeToolCapabilities.deviceExecutionOperations(),
   resolveActor: session => {
     const route = resolveCenterSessionRoute({ session, channelId: "desktop", employeeId: "device-read" });
     return { tenantScope: route.tenantScope, actorDigest: route.actorSubjectDigest };
@@ -1338,7 +1351,7 @@ const deviceReadServices = runtimeTaskPersistence.repository.deviceReads ? creat
   },
   isManagedHttpsRequest: managedHttpsRequest,
 }) : null;
-const deviceReadRoutes = createDeviceReadRoutes({ transport: deviceReadServices?.transport, requireSession, readJsonBody, sendJson });
+const deviceExecutionRoutes = createDeviceExecutionRoutes({ transport: deviceExecutionServices?.transport, requireSession, readJsonBody, sendJson });
 const validatePersistentFeishuCredentials = createFeishuCredentialValidator({ fetch: globalThis.fetch });
 const resolvePersistentFeishuCurrentUserProfile = createFeishuCurrentUserProfileResolver({
   fetch: globalThis.fetch,
@@ -1440,8 +1453,8 @@ const digitalEmployeeChatHandlers = createDigitalEmployeeChatHandlers({
   getGroupExecutionContext: () => groupExecutionContext,
   getGroupTaskRepository: () => runtimeTaskPersistence.repository,
   sandboxExecPrepareService: desktopSandboxExecToolPrepareService,
-  deviceReadRuntimeTools: deviceReadServices?.tools,
-  bindDeviceReadTask: deviceReadServices?.bindTask,
+  deviceExecutionRuntimeTools: deviceExecutionServices?.tools,
+  bindDeviceExecutionTask: deviceExecutionServices?.bindTask,
   canInvokeDigitalEmployee: digitalEmployeeAccessHandlers.canInvoke,
 });
 
@@ -1449,20 +1462,31 @@ const desktopPresence = createDesktopPresence({scopeFor: session => resolveCente
 const desktopPresenceHandlers = createDesktopPresenceRoutes({presence:desktopPresence,requireSession,readJsonBody,sendJson});
 personalAutomationService = createPersonalAutomationService({
   repository: runtimeTaskPersistence.repository.personalAutomations,
+  taskRepository: runtimeTaskPersistence.repository,
   ownerRepository: runtimeTaskPersistence.personalAutomationOwnerRepository,
   instructionStore: runtimeSessionPersistence.instructionStore,
   runtimeTaskService, sessionRepository: runtimeSessionPersistence.sessionRepository,
   resolveRoute: resolveCenterSessionRoute,
-  resolveEmployee: id => currentDigitalEmployees().find(employee => employee.id === id),
+  resolveEmployee: id => currentExecutionEmployees().find(employee => employee.id === id),
   canInvoke: digitalEmployeeAccessHandlers.canInvoke,
   resolveRecoverySession: resolveExecutionRecoverySession,
   permissionDigest: runtimePermissionDigest,
   readDesktopPresence: desktopPresence.read,
-  resolveSkillScope: employee => assembleDigitalEmployeeDependencyContext({
-    employee, businessSkills:[...basicSkills,...systemImportHandlers.listRuntimeBusinessSkills({})],
+  allowDeviceDispatch: true,
+  allowManualDispatch: true,
+  resolveSkillScope: (employee, task = null) => assembleDigitalEmployeeDependencyContext({
+    employee, businessSkills:taskBoundSkills([...basicSkills,...systemImportHandlers.listRuntimeBusinessSkills({})],task),
   }).callableSkills,
 });
-const personalAutomationHandlers = createPersonalAutomationRoutes({service:personalAutomationService,requireSession,readJsonBody,sendJson});
+const personalAutomationHandlers = createPersonalAutomationRoutes({service:personalAutomationService,requireSession,readJsonBody,sendJson,
+  readDeviceConnection:context=>deviceExecutionServices?.connection(context),
+  bindDeviceTask:context=>deviceExecutionServices?.bindTask(context),
+  readWorkspaceConnection:({req,session})=>{
+    const id=req.headers?.["x-digital-workforce-device-session"];
+    return typeof id==="string" && /^dws_[a-f0-9]{32}$/.test(id) && desktopSandboxDeviceSessionRegistry?.isBound({deviceSessionId:id,session}) ? id : null;
+  },
+  bindWorkspaceTask:({task,session,connection})=>desktopSandboxDeviceSessionRegistry?.bindTask({deviceSessionId:connection,runtimeTask:task,session}),
+});
 const personalAutomationScanner = createDurableScanCoordinator({runOnce:() => personalAutomationService.runOnce(),onFailure:() => console.warn("[personal-automation] scan_failed")});
 
 const feishuIntegrationHandlers = createFeishuIntegrationHandlers({
@@ -1550,7 +1574,7 @@ function resolvePersistentFeishuTaskExecutor(task) {
       employeeId,
       fetch: globalThis.fetch,
       persistentTaskExecution: true,
-      resolveEmployee: (candidateEmployeeId) => currentDigitalEmployees().find((employee) => employee.id === candidateEmployeeId) || null,
+      resolveEmployee: (candidateEmployeeId) => currentExecutionEmployees().find((employee) => employee.id === candidateEmployeeId) || null,
       runtimeTaskService,
       resolveCurrentUserToolProfile: ({ employee, ...input }) => (
         [...(employee?.toolBindings || employee?.tools || [])].some((binding) =>
@@ -1570,6 +1594,7 @@ function resolvePersistentFeishuTaskExecutor(task) {
   return gateway.resolvePersistentTaskExecutor(task);
 }
 systemImportHandlers = createSystemImportHandlers({
+  allowSkillPackageUploads: true,
   assetPackageDownloadStore,
   basicSkills,
   businessSkills,
@@ -1642,7 +1667,7 @@ const scheduleRuntime = createScheduleRuntimeComposition({
   controlDatabasePath: SCHEDULE_CONTROL_REPOSITORY_PATH,
   triggerDatabasePath: SCHEDULE_TRIGGER_REPOSITORY_PATH,
   registry: governedScheduleRegistry,
-  resolveEmployee: ({ employeeId }) => currentDigitalEmployees().find(employee => employee.id === employeeId),
+  resolveEmployee: ({ employeeId }) => currentExecutionEmployees().find(employee => employee.id === employeeId),
   getBusinessSkills: () => [...basicSkills, ...(systemImportHandlers?.listRuntimeBusinessSkills?.() || businessSkills)],
   resolveDefinition: resolveTaskExecutionDefinitionExact,
   deriveKey: deriveScheduleServerKey,
@@ -1656,6 +1681,22 @@ const scheduleRuntime = createScheduleRuntimeComposition({
       providerCredentialSecret: providerCredentialSecretStore.getSecret(providerCredential.id) });
   },
   managedOpenApiTools,
+  notificationTransport: createFeishuNotificationSender({ tokenLeaseService: feishuEmployeeAppTokenLeaseService }),
+  notificationPublication: runtimeToolCapabilities.notificationPublication,
+  resolveNotificationChannel: ({ employeeId }) => {
+    const connection = integrationStateStore.readConnection(employeeId);
+    return { enabled: connection.employeeId === employeeId && connection.applicationEnabled === true &&
+        connection.tokenCheck?.status === "validated" && Boolean(connection.appIdDigest),
+      appIdDigest: connection.appIdDigest || "", credentialCheckedAt: connection.tokenCheck?.checkedAt || "" };
+  },
+  resolveNotificationRecipient: async ({ assigneeId }) => {
+    // Applied responsibility references come from the enterprise directory. No
+    // nickname/email/HR-name inference, and no fallback to another bot's identity.
+    const member = await fetchFortressUser(assigneeId, "feishuID");
+    return { principalId: member.FeishuUserID, feishuUserId: member.FeishuUserID,
+      active: projectFortressAccountStatus(member).accountStatus === "active" };
+  },
+  publicOrigin: FRONTEND_ORIGIN,
   idempotentEffectService: runtimeTaskPersistence.idempotentEffectService,
   operationReceiptProjector: runtimeTaskPersistence.operationReceiptProjector,
   authorizeManagementSession: session => Boolean(session) && isScheduleSystemAdmin(session, hasPermission),
@@ -1681,7 +1722,7 @@ const scheduleConfigurationService = createScheduleConfigurationService({
   registry: governedScheduleRegistry, repository: governedScheduleRepository,
   definitionRepository: scheduleTaskDefinitionRepository, controlRepository: scheduleControlRepository,
   tenantScope: GOVERNED_SCHEDULE_TENANT_SCOPE,
-  resolveEmployee: ({ employeeId }) => currentDigitalEmployees().find(employee => employee.id === employeeId),
+  resolveEmployee: ({ employeeId }) => currentExecutionEmployees().find(employee => employee.id === employeeId),
   getBusinessSkills: () => [...basicSkills, ...(systemImportHandlers?.listRuntimeBusinessSkills?.() || businessSkills)],
 });
 digitalEmployeeScheduleHandlers = createDigitalEmployeeScheduleHandlers({
@@ -1705,34 +1746,12 @@ digitalEmployeeLifecycleHandlers = createDigitalEmployeeLifecycleHandlers({
   sendJson,
   store: digitalEmployeeLifecycleStore,
 });
-async function persistGroupTextReference({ session, goalId, idempotencyKey, text, sessionId = "" }) {
-  const route = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${goalId}` });
-  const opened = sessionId
-    ? await runtimeSessionPersistence.sessionRepository.readSession(sessionId)
-    : await runtimeSessionPersistence.sessionRepository.openSession({ route });
-  const storedRoute = opened && await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(opened.sessionId);
-  if (!opened || !storedRoute || storedRoute.routeDigest !== route.routeDigest || opened.status !== "active") throw groupContractError("group_objective_reference_invalid");
-  const appended = await runtimeSessionPersistence.sessionRepository.appendTranscriptEntry({
-    route, sessionId: opened.sessionId, expectedRevision: opened.revision, idempotencyKey,
-    entry: { type: "message", message: { role: "user", content: text } },
-  });
-  return { kind: "transcript_entry", refId: appended.entry.entryId };
-}
 
-function groupTurnPlanningState({ plannerTask = null, planDraft = null, goalRevision, adopted = false } = {}) {
-  if (planDraft) return {
-    planningStatus: "draft_ready",
-    result: { kind: "plan_draft", goalRevision, ...(adopted ? { adopted: true } : {}) },
-  };
-  const status = plannerTask?.status;
-  if (["queued", "running", "waiting", "pending"].includes(status)) return { planningStatus: "planning" };
-  if (status === "canceled") return { planningStatus: "canceled" };
-  if (["failed", "timed_out", "lost"].includes(status)) return {
-    planningStatus: "failed",
-    ...(plannerTask?.lastErrorCode ? { errorCode: safeGroupRequestErrorCode(plannerTask.lastErrorCode) } : {}),
-  };
-  return { planningStatus: "unknown" };
-}
+
+
+const groupStudioSessionService = createGroupStudioSessionService({ runtimeTaskPersistence, runtimeSessionPersistence,
+  resolveCenterSessionRoute, runtimeSessionKey, actorFromSession });
+const { persistGroupTextReference, findGroupPlannerTask } = groupStudioSessionService;
 const groupReviewOpinionReader = createGroupReviewOpinionReader({
   taskRepository: runtimeTaskPersistence.repository, taskArtifactService,
   authorizeReviewer: ({ session, step }) => {
@@ -1759,7 +1778,7 @@ const groupTaskAdmission = createReferenceTaskAdmissionService({
   resolveActor: ({ session }) => actorFromSession({
     session, tenantScope: process.env.SESSION_FOUNDATION_TENANT_SCOPE, resolveRoute: resolveCenterSessionRoute,
   }),
-  resolveEmployee: (employeeId) => currentDigitalEmployees().find(employee => employee.id === employeeId) || null,
+  resolveEmployee: (employeeId) => currentExecutionEmployees().find(employee => employee.id === employeeId) || null,
   canInvokeEmployee: ({ session, employee, channelId }) => evaluateDigitalEmployeeEntitlement({ employee, session, channelId }).callable,
 });
 const groupExecutionContext = createGroupExecutionContext({
@@ -1826,48 +1845,11 @@ const groupRunCoordinator = createGroupRunCoordinator({
   },
   workerPump: runtimeTaskWorkerPump,
 });
-async function findGroupPlannerTask({ actor, session, goal }) {
-  const context = goal?.planningContext;
-  if (!context?.plannerRequestId || !goal?.goalId) return null;
-  const sessionKey = runtimeSessionKey({ channelId: "management_console", employeeId: "task-planner-agent", session, conversationScope: `goal:${goal.goalId}` });
-  const route = resolveCenterSessionRoute({ channelId: "management_console", employeeId: "task-planner-agent", session, sessionKey });
-  const current = await runtimeSessionPersistence.sessionRepository.readCurrentSession(route);
-  if (!current) return null;
-  const turnKey = `runtime-turn:${crypto.createHash("sha256").update(`${context.plannerRequestId}:message:user`).digest("hex")}`;
-  const transcript = await runtimeSessionPersistence.sessionRepository.readTranscript(current.sessionId);
-  const input = transcript.find(entry => entry.type === "message" && entry.message?.role === "user" && entry.idempotencyKey === turnKey);
-  if (!input) return null;
-  const tasks = runtimeTaskPersistence.repository.listByActor({ ...actor, employeeIds: ["task-planner-agent"], limit: 64, order: "recent" });
-  const task = tasks.find(item => item.channelId === "management_console" && item.taskType === "digital_employee_chat" &&
-    item.sessionId === current.sessionId && item.executionInputRef?.refId === input.entryId);
-  let plannerInput = null;
-  try {
-    const parsed = JSON.parse(String(input.message?.content || ""));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      plannerInput = {
-        objective: typeof parsed.objective === "string" ? parsed.objective : "",
-        inputRefs: Array.isArray(parsed.inputRefs) ? parsed.inputRefs : [],
-        planningHints: Array.isArray(parsed.constraints) ? parsed.constraints : [],
-        resourceScope: Array.isArray(parsed.resourceScope) ? parsed.resourceScope : [],
-        completionConditions: Array.isArray(parsed.completionConditions) ? parsed.completionConditions : [],
-        budget: parsed.budget && typeof parsed.budget === "object" ? parsed.budget : null,
-      };
-    }
-  } catch { /* encrypted transcript input remains unavailable to the route */ }
-  return task ? { taskId: task.taskId, status: task.status, lastErrorCode: task.lastErrorCode || null, plannerInput } : null;
-}
-async function groupGoalDisplayEntry({ session, goal }) {
-  const sessionId = goal.transcriptSessionId;
-  if (!sessionId || goal.objectiveRef?.kind !== "transcript_entry") return null;
-  const storedRoute = await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(sessionId);
-  const expectedRoute = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${goal.goalId}` });
-  if (!storedRoute || storedRoute.routeDigest !== expectedRoute.routeDigest) return null;
-  const transcript = await runtimeSessionPersistence.sessionRepository.readTranscript(sessionId);
-  return transcript.find(item => item.entryId === goal.objectiveRef.refId && item.type === "message" && item.message?.role === "user") || null;
-}
+
+
 const groupStudioHandlers = createGroupStudioHandlers({
   workItemDisplayRepository: runtimeTaskPersistence.workItemDisplayRepository,
-  resolveGoalCreatedAt: async context => (await groupGoalDisplayEntry(context))?.createdAt || null,
+  resolveGoalCreatedAt: groupStudioSessionService.readers.resolveGoalCreatedAt,
   resolveReviewerSkill: () => (systemImportHandlers?.listRuntimeBusinessSkills?.({}) || businessSkills)
     .find(skill => skill.id === groupStudioRoleSkills.reviewer) || null,
   deliveryAcceptance: createGroupDeliveryAcceptance({
@@ -1879,21 +1861,8 @@ const groupStudioHandlers = createGroupStudioHandlers({
   }),
   reviewOpinionReader: groupReviewOpinionReader,
   plannerAgent: groupPlannerAgent,
-  savePlannerInput: async (input) => {
-    await persistGroupTextReference({ session: input.session, goalId: input.planContext.goalId,
-      idempotencyKey: `group-planning-input:${input.requestId}`, text: JSON.stringify(groupPlanningInputSnapshot(input)) });
-  },
-  readPlannerInput: async ({ session, goal, groupVersion }) => {
-    const route = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${goal.goalId}` });
-    const current = await runtimeSessionPersistence.sessionRepository.readCurrentSession(route);
-    if (!current) return null;
-    const transcript = await runtimeSessionPersistence.sessionRepository.readTranscript(current.sessionId);
-    const entry = transcript.find(item => item.type === "message" && item.idempotencyKey === `group-planning-input:${goal.planningContext.plannerRequestId}`);
-    if (!entry) return null;
-    let snapshot;
-    try { snapshot = JSON.parse(entry.message.content); } catch { throw groupContractError("group_planner_input_unavailable"); }
-    return readGroupPlanningInputSnapshot(snapshot, goal, groupVersion);
-  },
+  savePlannerInput: groupStudioSessionService.readers.savePlannerInput,
+  readPlannerInput: groupStudioSessionService.readers.readPlannerInput,
   resolveMessageMembers: ({ session, members }) => members.map(member => {
     const employee = currentDigitalEmployees().find(item => item.id === member.employeeId && item.version === member.employeeVersion);
     if (!employee || !evaluateDigitalEmployeeEntitlement({ employee, session, channelId: "desktop" }).callable) return null;
@@ -1917,174 +1886,11 @@ const groupStudioHandlers = createGroupStudioHandlers({
   }),
   readJsonBody,
   sendJson,
-  resolveGoalTitle: async ({ session, goal }) => {
-    const originalGoal = runtimeTaskPersistence.repository.groups.readGoal(actorFromSession({ session, tenantScope: process.env.SESSION_FOUNDATION_TENANT_SCOPE, resolveRoute: resolveCenterSessionRoute }), goal.goalId, 1) || goal;
-    const entry = await groupGoalDisplayEntry({ session, goal: originalGoal });
-    return conciseWorkItemTitle(entry?.message?.content) || null;
-  },
-  readObjectiveReference: async ({ session, goal }) => {
-    const sessionId = goal.transcriptSessionId;
-    if (!sessionId) throw groupContractError("group_objective_reference_invalid");
-    const expectedRoute = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${goal.goalId}` });
-    const storedRoute = await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(sessionId);
-    if (!storedRoute || storedRoute.routeDigest !== expectedRoute.routeDigest) throw groupContractError("group_objective_reference_invalid");
-    const transcript = await runtimeSessionPersistence.sessionRepository.readTranscript(sessionId) || [];
-    const entry = transcript.find(item => item.entryId === goal.objectiveRef?.refId && item.type === "message" && item.message?.role === "user");
-    const objective = typeof entry?.message?.content === "string" ? entry.message.content.trim() : "";
-    if (!objective) throw groupContractError("group_objective_reference_invalid");
-    return objective;
-  },
-  resolveStepObjectives: async ({ actor, session, run, plan }) => {
-    const goal = runtimeTaskPersistence.repository.groups.readGoal(actor, run.goalId, run.goalRevision);
-    if (!goal || goal.goalId !== plan.goalId || goal.revision !== plan.goalRevision) return {};
-    const draft = goal.planningContext?.plannerRequestId
-      ? runtimeTaskPersistence.repository.groups.readDraft(actor, goal.planningContext.plannerRequestId, 0) : null;
-    if (!draft || draft.goalId !== plan.goalId || draft.goalRevision !== plan.goalRevision) return {};
-    const groupVersion = runtimeTaskPersistence.repository.groups.readGroupVersion(actor, draft.groupId, draft.groupVersion);
-    let plannerTask;
-    try { plannerTask = await findGroupPlannerTask({ actor, session, goal }); }
-    catch { return {}; }
-    if (!groupVersion || plannerTask?.status !== "completed" || !plannerTask.taskId) return {};
-    const plannerKey = runtimeSessionKey({ channelId: "management_console", employeeId: "task-planner-agent", session, conversationScope: `goal:${goal.goalId}` });
-    const plannerRoute = resolveCenterSessionRoute({ channelId: "management_console", employeeId: "task-planner-agent", session, sessionKey: plannerKey });
-    let plannerSession, entries;
-    try {
-      plannerSession = await runtimeSessionPersistence.sessionRepository.readCurrentSession(plannerRoute);
-      if (!plannerSession || (await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(plannerSession.sessionId))?.routeDigest !== plannerRoute.routeDigest) return {};
-      entries = await runtimeSessionPersistence.sessionRepository.readTranscript(plannerSession.sessionId) || [];
-    } catch { return {}; }
-    const output = entries.find(entry => entry.type === "message" && entry.message?.role === "assistant" && entry.message.taskId === plannerTask.taskId);
-    const answer = output && projectGroupPlannerDisplay({ response: output.message.content, draft, groupVersion });
-    if (!answer) return {};
-    const counts = new Map();
-    for (const step of plan.steps) counts.set(step.employeeId, (counts.get(step.employeeId) || 0) + 1);
-    return Object.fromEntries(plan.steps.flatMap(step => {
-      const assignment = answer.recommendations.find(item => item.employeeId === step.employeeId)?.assignment;
-      return counts.get(step.employeeId) === 1 && assignment ? [[step.stepId, assignment]] : [];
-    }));
-  },
-  resolveGoalConversation: async ({ actor, session, goal, revisions }) => {
-    const route = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${goal.goalId}` });
-    const transcriptSession = goal.transcriptSessionId
-      ? await runtimeSessionPersistence.sessionRepository.readSession(goal.transcriptSessionId)
-      : null;
-    const transcriptRoute = goal.transcriptSessionId
-      ? await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(goal.transcriptSessionId)
-      : null;
-    if (!transcriptSession || transcriptSession.sessionId !== goal.transcriptSessionId ||
-      !transcriptRoute || transcriptRoute.routeDigest !== route.routeDigest) {
-      throw groupContractError("group_objective_reference_invalid");
-    }
-    const turnsByRef = new Map();
-    let legacyUnreconstructible = false;
-    const sortedRevisions = revisions.filter(item => item.goalId === goal.goalId).sort((a, b) => a.revision - b.revision);
-    const transcriptBySession = new Map();
-    const uniqueRefs = new Map();
-    for (const revision of sortedRevisions.slice(-100)) {
-      const ref = revision.turnInputRef?.kind === "transcript_entry" ? revision.turnInputRef
-        : revision.revision === 1 && revision.objectiveRef?.kind === "transcript_entry" ? revision.objectiveRef : null;
-      if (!ref || !revision.transcriptSessionId) { legacyUnreconstructible = true; continue; }
-      const key = `${revision.transcriptSessionId}:${ref.refId}`;
-      if (!uniqueRefs.has(key)) uniqueRefs.set(key, { revision: revision.revision, sessionId: revision.transcriptSessionId, refId: ref.refId });
-    }
-    const turnStateByRevision = new Map();
-    for (const revision of sortedRevisions.slice(-100)) {
-      const plannerTask = revision.planningContext
-        ? await findGroupPlannerTask({ actor, session, goal: revision })
-        : null;
-      const planDraft = revision.planningContext?.plannerRequestId
-        ? runtimeTaskPersistence.repository.groups.readDraft(actor, revision.planningContext.plannerRequestId, 0)
-        : null;
-      const state = groupTurnPlanningState({ plannerTask, planDraft, goalRevision: revision.revision,
-        adopted: Boolean(planDraft && runtimeTaskPersistence.repository.groups.hasPlanOrRun(actor, revision.goalId, revision.revision)) });
-      if (planDraft && plannerTask?.status === "completed" && plannerTask.taskId) {
-        const plannerKey = runtimeSessionKey({ channelId: "management_console", employeeId: "task-planner-agent", session, conversationScope: `goal:${goal.goalId}` });
-        const plannerRoute = resolveCenterSessionRoute({ channelId: "management_console", employeeId: "task-planner-agent", session, sessionKey: plannerKey });
-        const plannerSession = await runtimeSessionPersistence.sessionRepository.readCurrentSession(plannerRoute);
-        const groupVersion = runtimeTaskPersistence.repository.groups.readGroupVersion(actor, planDraft.groupId, planDraft.groupVersion);
-        if (plannerSession && groupVersion) {
-          const verified = await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(plannerSession.sessionId);
-          if (verified?.routeDigest === plannerRoute.routeDigest) {
-            const entries = await runtimeSessionPersistence.sessionRepository.readTranscript(plannerSession.sessionId) || [];
-            const output = entries.find(entry => entry.type === "message" && entry.message?.role === "assistant" && entry.message.taskId === plannerTask.taskId);
-            const answer = output && projectGroupPlannerDisplay({ response: output.message.content, draft: planDraft, groupVersion });
-            if (answer) state.answer = answer;
-          }
-        }
-      }
-      turnStateByRevision.set(revision.revision, state);
-    }
-    for (const [key, ref] of uniqueRefs) {
-      let entries = transcriptBySession.get(ref.sessionId);
-      if (!entries) {
-        const storedRoute = await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(ref.sessionId);
-        if (storedRoute?.routeDigest !== route.routeDigest) { legacyUnreconstructible = true; continue; }
-        entries = await runtimeSessionPersistence.sessionRepository.readTranscript(ref.sessionId) || [];
-        transcriptBySession.set(ref.sessionId, entries);
-      }
-      const entry = entries.find(item => item.entryId === ref.refId && item.type === "message" && item.message?.role === "user");
-      if (typeof entry?.message?.content === "string") turnsByRef.set(key, {
-        revision: ref.revision, text: entry.message.content, createdAt: entry.createdAt,
-        ...turnStateByRevision.get(ref.revision),
-      });
-      else legacyUnreconstructible = true;
-    }
-    const turns = [...turnsByRef.values()].sort((a, b) => a.revision - b.revision);
-    const latestTurnState = turnStateByRevision.get(goal.revision) || { planningStatus: "unknown" };
-    return {
-      contractVersion: "group-goal-display-history.v1",
-      transcriptSessionId: goal.transcriptSessionId,
-      sessionRevision: transcriptSession.revision,
-      sessionStatus: transcriptSession.status,
-      sessionUpdatedAt: transcriptSession.updatedAt,
-      turns,
-      status: latestTurnState.planningStatus,
-      ...(latestTurnState.errorCode ? { errorCode: latestTurnState.errorCode } : {}),
-      ...(latestTurnState.result ? { result: latestTurnState.result } : {}),
-      ...(legacyUnreconstructible ? { warning: "历史原话无法按轮次还原，未对累计目标作推测拆分。" } : {}),
-      ...(sortedRevisions.length > 100 ? { truncated: true } : {}),
-    };
-  },
-  createObjectiveReference: async ({ session, goalId, objective, previousObjectiveRef = null, previousTranscriptSessionId = "", operationId = "" }) => {
-    const route = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${goalId}` });
-    let previousObjective = "";
-    let previousSessionId = previousTranscriptSessionId;
-    if (previousObjectiveRef?.kind === "transcript_entry" && previousObjectiveRef.refId) {
-      const current = previousSessionId
-        ? await runtimeSessionPersistence.sessionRepository.readSession(previousSessionId)
-        : await runtimeSessionPersistence.sessionRepository.readCurrentSession(route);
-      if (!current?.sessionId) throw groupContractError("group_objective_reference_invalid");
-      const storedRoute = await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(current.sessionId);
-      if (!storedRoute || storedRoute.routeDigest !== route.routeDigest) throw groupContractError("group_objective_reference_invalid");
-      const transcript = await runtimeSessionPersistence.sessionRepository.readTranscript(current.sessionId) || [];
-      const entry = transcript.find(item => item.entryId === previousObjectiveRef.refId && item.type === "message" && item.message?.role === "user");
-      previousObjective = typeof entry?.message?.content === "string" ? entry.message.content.trim() : "";
-      if (!previousObjective) throw groupContractError("group_objective_reference_invalid");
-      previousSessionId = current.sessionId;
-    }
-    const currentObjective = [previousObjective, String(objective || "").trim()].filter(Boolean).join("\n\n");
-    if (!currentObjective || currentObjective.length > 12000) throw groupContractError("group_objective_context_too_large");
-    const suffix = operationId ? `:${operationId}` : "";
-    const activeSession = await runtimeSessionPersistence.sessionRepository.readCurrentSession(route);
-    let transcriptSessionId = activeSession?.status === "active" ? activeSession.sessionId : "";
-    if (!transcriptSessionId) {
-      const opened = await runtimeSessionPersistence.sessionRepository.openSession({ route });
-      transcriptSessionId = opened.sessionId;
-    }
-    const turnInputRef = operationId && previousObjectiveRef?.kind === "transcript_entry"
-      ? await persistGroupTextReference({ session, goalId, idempotencyKey: `group-turn:${goalId}:${operationId}`, text: String(objective || "").trim(), sessionId: transcriptSessionId })
-      : await persistGroupTextReference({ session, goalId, idempotencyKey: `group-objective:${goalId}${suffix}`, text: String(objective || "").trim(), sessionId: transcriptSessionId });
-    const objectiveRef = operationId && previousObjectiveRef?.kind === "transcript_entry"
-      ? await persistGroupTextReference({ session, goalId, idempotencyKey: `group-objective:${goalId}${suffix}`, text: currentObjective, sessionId: transcriptSessionId, createdAt: turnInputRef.createdAt })
-      : turnInputRef;
-    return {
-      objectiveRef,
-      turnInputRef: previousObjectiveRef?.kind === "transcript_entry" ? turnInputRef : objectiveRef,
-      transcriptSessionId,
-      objectiveDigest: groupContentDigest({ objective: currentObjective }),
-      objective: currentObjective,
-    };
-  },
+  resolveGoalTitle: groupStudioSessionService.readers.resolveGoalTitle,
+  readObjectiveReference: groupStudioSessionService.readers.readObjectiveReference,
+  resolveStepObjectives: groupStudioSessionService.readers.resolveStepObjectives,
+  resolveGoalConversation: groupStudioSessionService.readers.resolveGoalConversation,
+  createObjectiveReference: groupStudioSessionService.readers.createObjectiveReference,
 });
 await scheduleCancellationCoordinator.start();
 runtimeTaskWorkerPump.reconcileOnStartup();
@@ -2121,7 +1927,7 @@ const server = (SERVER_TLS_OPTIONS ? https : http).createServer(SERVER_TLS_OPTIO
     if (await toolAssetHandlers.handle(req, res, url)) return;
 
     if (await desktopPresenceHandlers.handle(req,res,url)) return;
-    if (await deviceReadRoutes.handle(req, res, url)) return;
+    if (await deviceExecutionRoutes.handle(req, res, url)) return;
     await personalAutomationHandlers.handle(req,res,url);
     if (res.headersSent || res.writableEnded) return;
 
@@ -2482,7 +2288,7 @@ function shutdownCenter() {
   if (shutdownPromise) return shutdownPromise;
   shutdownPromise = (async () => {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    deviceReadServices?.close();
+    deviceExecutionServices?.close();
     await personalAutomationScanner.close();
     await scheduleRuntime.stop();
     const workerClose = runtimeTaskWorkerPump.close();
@@ -2674,25 +2480,20 @@ function publicDigitalEmployeeProjection(employee = {}) {
   return { ...employee, modelAssignments };
 }
 
-function currentDigitalEmployees(filters = {}) {
-  const items = systemImportHandlers?.listRuntimeDigitalEmployees?.({}) || digitalEmployees;
-  const itemsWithProfiles = digitalEmployeeProfileHandlers?.withProfiles?.(items) || items;
-  const itemsWithDesktopAvailability = digitalEmployeeAccessHandlers?.withDesktopChannelAvailability?.(itemsWithProfiles) || itemsWithProfiles;
-  const itemsWithDepartmentChanges = digitalEmployeeDepartmentChangeHandlers?.withDepartmentChanges?.(itemsWithDesktopAvailability) || itemsWithDesktopAvailability;
-  const itemsWithResponsibilities = digitalEmployeeResponsibilityHandlers?.withResponsibilities?.(itemsWithDepartmentChanges) || itemsWithDepartmentChanges;
-  const itemsWithToolBindings = controlPlaneHandlers?.withEffectiveToolBindings?.(itemsWithResponsibilities) || itemsWithResponsibilities;
-  const itemsWithRuntimeEvidence = typeof feishuIntegrationHandlers?.withRuntimeEvidence === "function"
-    ? feishuIntegrationHandlers.withRuntimeEvidence(itemsWithToolBindings)
-    : itemsWithToolBindings;
-  const itemsWithModelBindings = digitalEmployeeModelBindingHandlers?.withModelBindings?.(itemsWithRuntimeEvidence) || itemsWithRuntimeEvidence;
-  const itemsWithRuntimeConfig = digitalEmployeeRuntimeConfigService.withAppliedProfiles(itemsWithModelBindings);
-  const itemsWithRegisteredSchedules = governedScheduleRegistry.withRegisteredSchedules(itemsWithRuntimeConfig, {
-    tenantScope: GOVERNED_SCHEDULE_TENANT_SCOPE,
-  });
-  const itemsWithRuntimeWorkers = systemWorkerConfigHandlers.withRuntimeWorkers(itemsWithRegisteredSchedules);
-  const itemsWithRuntimeUsage = digitalEmployeeRuntimeEventStore.withRuntimeUsage(itemsWithRuntimeWorkers);
-  const itemsWithLifecycleStates = digitalEmployeeLifecycleHandlers?.withLifecycleStates?.(itemsWithRuntimeUsage) || itemsWithRuntimeUsage;
-  return filterDigitalEmployees(itemsWithLifecycleStates, filters);
+function currentDigitalEmployees(filters = {}, { includeUsage = true } = {}) {
+  return projectEffectiveDigitalEmployees({
+    employees: systemImportHandlers?.listRuntimeDigitalEmployees?.({}) || digitalEmployees,
+    profiles: digitalEmployeeProfileHandlers, access: digitalEmployeeAccessHandlers,
+    departments: digitalEmployeeDepartmentChangeHandlers, responsibilities: digitalEmployeeResponsibilityHandlers,
+    tools: controlPlaneHandlers, feishu: feishuIntegrationHandlers, models: digitalEmployeeModelBindingHandlers,
+    runtimeConfig: digitalEmployeeRuntimeConfigService, schedules: governedScheduleRegistry,
+    workers: systemWorkerConfigHandlers, usage: digitalEmployeeRuntimeEventStore,
+    lifecycle: digitalEmployeeLifecycleHandlers, filter: filterDigitalEmployees, tenantScope: GOVERNED_SCHEDULE_TENANT_SCOPE,
+  }, { filters, includeUsage });
+}
+
+function currentExecutionEmployees(filters = {}) {
+  return currentDigitalEmployees(filters, { includeUsage: false });
 }
 
 function runtimeEmployeeLaneConcurrency(employeeId) {
@@ -3353,35 +3154,6 @@ function isAllowedTriggerAttachmentUrl(value) {
   }
 }
 
-function isAllowedHrTrainingContextUrl(value) {
-  return isAllowedHrTrainingUrl(value, "HR_TRAIN_CONTEXT_URL_ALLOWED_ORIGINS");
-}
-
-function isAllowedHrTrainingCallbackUrl(value) {
-  return isAllowedHrTrainingUrl(value, "HR_TRAIN_CALLBACK_URL_ALLOWED_ORIGINS");
-}
-
-function isAllowedHrTrainingUrl(value, originEnvName) {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password || url.hash) return false;
-    const configuredOrigin = hrTrainingUrlOrigin(process.env[originEnvName] || "");
-    return configuredOrigin === "https://training.example.invalid" && url.origin === configuredOrigin;
-  } catch {
-    return false;
-  }
-}
-
-function hrTrainingUrlOrigin(value) {
-  try {
-    const url = new URL(value);
-    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password &&
-      !url.hash ? url.origin : "";
-  } catch {
-    return "";
-  }
-}
-
 function safeRuntimeLogCode(value) {
   const code = String(value || "").trim();
   return /^[a-z][a-z0-9_]{1,119}$/.test(code) ? code : "runtime_safe_log_code_unavailable";
@@ -3492,78 +3264,6 @@ function currentTriggerReviewWritebackAuthorization({ authorizationDigest, trigg
     authorizationDigest,
     reasonCode: allowed ? null : "trigger_review_writeback_policy_changed",
   };
-}
-
-function currentHrTrainingCallbackAuthorization({ authorizationDigest, input, triggerEvent }) {
-  const snapshot = triggerEvent.executionSnapshot;
-  const currentBinding = triggerBindingRegistry.get(snapshot.bindingId);
-  const resolvedBinding = currentBinding && triggerBindingRegistry.resolve({
-    bindingId: snapshot.bindingId,
-    eventType: triggerEvent.event.eventType,
-    sourceAdapterId: snapshot.sourceAdapterId,
-    sourceSystemId: snapshot.sourceSystemId,
-  });
-  const currentDefinition = triggerTaskDefinitionRegistry.resolve({
-    taskDefinitionId: snapshot.taskDefinitionId,
-    taskDefinitionVersion: snapshot.taskDefinitionVersion,
-    handlerVersion: snapshot.handlerVersion,
-  });
-  const currentEmployee = currentDigitalEmployees()
-    .find((employee) => employee.id === snapshot.targetEmployeeId);
-  const allowed = Boolean(resolvedBinding && currentDefinition && currentEmployee &&
-    snapshot.sourceSystemId === "hr-train" &&
-    snapshot.sourceAdapterId === "capability-run.v1" &&
-    input?.tenantScope === triggerEvent.tenantScope &&
-    input?.capability === triggerEvent.event.eventType &&
-    input?.runInputId === triggerEvent.event.subject.objectId &&
-    isAllowedHrTrainingContextUrl(input?.contextUrl) &&
-    isAllowedHrTrainingCallbackUrl(input?.callbackUrl) &&
-    triggerEvent.event.subject.objectApiName === "HrTrainingEvaluation" &&
-    resolvedBinding.bindingVersion === snapshot.bindingVersion &&
-    resolvedBinding.taskDefinitionId === snapshot.taskDefinitionId &&
-    resolvedBinding.targetEmployeeId === snapshot.targetEmployeeId &&
-    currentEmployee.version === snapshot.targetEmployeeVersion &&
-    ["在线", "试运行"].includes(String(currentEmployee.status || "").trim()) &&
-    currentDefinition.skillPolicyRef === snapshot.skillPolicyRef &&
-    currentDefinition.toolPolicyRef === snapshot.toolPolicyRef &&
-    currentDefinition.outputPolicyRef === snapshot.outputPolicyRef &&
-    currentDefinition.writebackPolicyRef === snapshot.writebackPolicyRef &&
-    hrTrainingCallbackAuthorizationDigest({ input, triggerEvent }) === authorizationDigest);
-  return {
-    status: allowed ? "allowed" : "denied",
-    authorizationDigest,
-    reasonCode: allowed ? null : "hr_training_callback_policy_changed",
-  };
-}
-
-function hrTrainingCallbackAuthorizationDigest({ input, triggerEvent }) {
-  const snapshot = triggerEvent.executionSnapshot;
-  const payload = JSON.stringify([
-    "hr-training-callback-authorization.v1",
-    triggerEvent.tenantScope,
-    triggerEvent.triggerEventId,
-    triggerEvent.event.eventType,
-    triggerEvent.event.subject.objectApiName,
-    triggerEvent.event.subject.objectId,
-    snapshot.bindingId,
-    snapshot.bindingVersion,
-    snapshot.taskDefinitionId,
-    snapshot.taskDefinitionVersion,
-    snapshot.handlerVersion,
-    snapshot.skillPolicyRef,
-    snapshot.toolPolicyRef,
-    snapshot.outputPolicyRef,
-    snapshot.writebackPolicyRef,
-    snapshot.targetEmployeeId,
-    snapshot.targetEmployeeVersion,
-    input.capability,
-    input.runInputId,
-    input.contextUrlDigest,
-    input.callbackUrlDigest,
-  ]);
-  return crypto.createHmac("sha256", deriveTriggerServerKey("hr-training-callback-authorization.v1"))
-    .update(payload)
-    .digest("hex");
 }
 
 function triggerReviewAuthorizationDigest({ triggerEvent, writebackBinding }) {

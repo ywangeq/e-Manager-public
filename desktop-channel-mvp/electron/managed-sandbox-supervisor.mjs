@@ -200,4 +200,4 @@ function safeResult(status) {
   return Object.freeze({ contractVersion: HELPER_CONTRACT_VERSION, status });
 }
 
-export { EXEC_CONTRACT_VERSION, HELPER_CONTRACT_VERSION, createDesktopManagedSandboxSupervisor };
+export { EXEC_CONTRACT_VERSION, HELPER_CONTRACT_VERSION, createDesktopManagedSandboxSupervisor, terminateManagedProcessTree };

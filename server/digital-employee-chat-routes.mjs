@@ -97,6 +97,7 @@ import {
   runtimePermissionDigest,
   runtimeRecoveryError,
   runtimeScopeInstruction,
+  runtimeManagementMode,
   runtimeSessionKey,
   runtimeTaskAgentEvidence,
   safeAgentRuntimeExecutionSummary,
@@ -157,8 +158,8 @@ export function createDigitalEmployeeChatHandlers({
   desktopMaterialIntakeService = null,
   desktopSandboxDeviceSessionRegistry = null,
   sandboxExecPrepareService = null,
-  deviceReadRuntimeTools = null,
-  bindDeviceReadTask = null,
+  deviceExecutionRuntimeTools = null,
+  bindDeviceExecutionTask = null,
   taskMaterialSetRecoveryService = null,
   reusableArtifactMaterialService = null,
   hasPermission = () => false,
@@ -503,7 +504,7 @@ export function createDigitalEmployeeChatHandlers({
       let toolExecutor;
       try {
         toolExecutor = await createEmployeeToolExecutor({
-          additionalExecutors: [groupArtifacts, scopedMaterialToolExecutor, deviceReadRuntimeTools?.createForTask({
+          additionalExecutors: [groupArtifacts, scopedMaterialToolExecutor, deviceExecutionRuntimeTools?.createForTask({
             employee, session: executionIdentity?.session, task, ownership,
             authorizeToolCall: (toolCall, operation, allOperations) => turnDispatcher.authorizeToolCall({ allOperations, decision, operation, toolCall }),
           })].filter(Boolean),
@@ -1274,7 +1275,7 @@ export function createDigitalEmployeeChatHandlers({
             if (desktopSandboxDeviceSessionId) desktopSandboxDeviceSessionRegistry?.bindTask?.({
               deviceSessionId: desktopSandboxDeviceSessionId, runtimeTask: canonicalTask, session,
             });
-            bindDeviceReadTask?.({ task: canonicalTask, session, req, created: submission?.created === true });
+            bindDeviceExecutionTask?.({ task: canonicalTask, session, req, created: submission?.created === true });
           },
           commitSubmission: submittedApproval ? (submission, submit) => {
             if (!effectiveToolConfirmationService.bindApprovalToTask?.({ confirmation: submittedApproval,
@@ -1496,7 +1497,7 @@ export function createDigitalEmployeeChatHandlers({
         reasoningEffort: lease?.reasoningEffort || employee.modelBinding?.modelLevelId || DEFAULT_REASONING_EFFORT,
         credentialVisibleToBrowser: false,
         providerConnection: safeProviderConnectionSummary(providerRoute, providerCredential, lease),
-        managementMode: employee.runtimeBinding?.defaultMode || "analysis_and_draft_only",
+        managementMode: runtimeManagementMode(employee),
         capabilityGate: employee.managementCapabilityPlan?.requiredGate || employee.reviewGate || "digital employee capability requires RBAC and review gate",
         runtimeAdapter: resolveRuntimeAdapter(employee),
         dependencyContext: safeDependencyContextSummary(turnDecision.dependencyContext),
@@ -1606,7 +1607,7 @@ export function createDigitalEmployeeChatHandlers({
     });
     const toolExecutor = await createEmployeeToolExecutor({
       additionalExecutors: [crmToolExecutor, materialToolExecutor, managedSandboxToolExecutor, personalAutomationTool,
-        deviceReadRuntimeTools?.createForTask({ employee, session, task: executionRuntimeTask, ownership: executionOwnership,
+        deviceExecutionRuntimeTools?.createForTask({ employee, session, task: executionRuntimeTask, ownership: executionOwnership,
           authorizeToolCall: (toolCall, operation, allOperations) => turnDispatcher.authorizeToolCall({ allOperations, decision: authorizationDecision, operation, toolCall }),
         })],
       authorizeToolCall: (toolCall, operation, allOperations) => turnDispatcher.authorizeToolCall({ allOperations, decision: authorizationDecision, operation, toolCall }),
@@ -1995,6 +1996,7 @@ export function createDigitalEmployeeChatHandlers({
     return createManagedContextCompactor({
       capability: lease.contextCapability,
       estimatorRegistry: effectiveTokenEstimatorRegistry,
+      onDiagnostic:event=>console.info("[context-compaction]",JSON.stringify(event)),
       runPrompt: async (prompt) => {
         if (runtimeAdapter === "codex_cli") {
           const result = await runCodexCliRuntime({
@@ -2006,6 +2008,7 @@ export function createDigitalEmployeeChatHandlers({
           if (signal?.aborted) throw runtimeRecoveryError("agent_turn_canceled");
           return result.text;
         }
+        const requestCountBefore=Number(runtimeTask?.runtimeEvidence?.requestCount || 0);
         const result = await effectiveResponsesAgentRunner.run({
           lease,
           persistRuntimeEvidence: false,
@@ -2019,8 +2022,12 @@ export function createDigitalEmployeeChatHandlers({
           runtimeTask,
           signal,
         });
-        if (signal?.aborted || result.reason === "agent_turn_canceled") throw runtimeRecoveryError("agent_turn_canceled");
-        return result.text;
+        const requestCount=Math.max(1,Number(result.agentRuntime?.requestCount || 1)-requestCountBefore);
+        if (signal?.aborted || result.reason === "agent_turn_canceled" || result.partial===true) {
+          const error=runtimeRecoveryError(signal?.aborted || result.reason === "agent_turn_canceled"?"agent_turn_canceled":"context_compaction_provider_failed");
+          error.attempts=requestCount;throw error;
+        }
+        return {text:result.text,requestCount};
       },
     });
   }
@@ -2243,15 +2250,31 @@ export function createDigitalEmployeeChatHandlers({
         limit: 100,
         excludedTaskTypes: ["group_step"],
       });
+      // A page can contain many tasks from one encrypted session. Reuse reads
+      // only for this authenticated request; each task retains its own fences.
+      const routes = new Map(), transcripts = new Map();
+      const once = (cache, key, read) => {
+        if (!cache.has(key)) cache.set(key, Promise.resolve().then(read));
+        return cache.get(key);
+      };
       const tasks = await Promise.all(page.tasks.map(async projected => {
         try {
           const expected = resolveSessionRoute({ channelId: "desktop", employeeId: projected.employeeId, session });
           const task = runtimeTaskService.readCanonicalExecutionTask?.(projected.id, { tenantScope: expected.tenantScope });
           if (!task || task.executionInputRef?.kind !== "transcript_entry" || ["tenantScope", "actorIssuer", "actorSubjectDigest"].some(key => task[key] !== expected[key])) return projected;
-          const route = await sessionRepository.readVerifiedRoute(task.sessionId);
+          const routeKey = JSON.stringify([expected.tenantScope, expected.actorIssuer, expected.actorSubjectDigest, projected.employeeId, expected.channelId, task.sessionId]);
+          const route = await once(routes, routeKey, () => sessionRepository.readVerifiedRoute(task.sessionId));
           if (!route || ["tenantScope", "actorIssuer", "actorSubjectDigest", "employeeId", "channelId"].some(key => route[key] !== task[key])) return projected;
-          const transcript = await sessionRepository.readTranscript(task.sessionId);
-          const entry = transcript.find(item => item.entryId === task.executionInputRef.refId && item.type === "message" && item.message?.role === "user");
+          const transcriptKey = JSON.stringify([routeKey, route.routeDigest, route.channelId]);
+          const entries = await once(transcripts, transcriptKey, async () => {
+            const transcript = await sessionRepository.readTranscript(task.sessionId);
+            const entries = new Map();
+            for (const entry of transcript) {
+              if (entry.type === "message" && entry.message?.role === "user" && !entries.has(entry.entryId)) entries.set(entry.entryId, entry);
+            }
+            return entries;
+          });
+          const entry = entries.get(task.executionInputRef.refId);
           const title = conciseWorkItemTitle(entry?.message?.content);
           return title ? { ...projected, taskTitle: title } : projected;
         } catch { return projected; }

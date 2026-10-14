@@ -8,7 +8,8 @@ import {
 } from "./provider-errors.mjs";
 
 const AGENT_RUNTIME_EVIDENCE_CONTRACT_VERSION = "agent-runtime-evidence.v1";
-const MAX_RUNTIME_REQUEST_METRICS = 32;
+// Match the existing requestCount bound; new tasks retain every numeric request sample.
+const MAX_RUNTIME_REQUEST_METRICS = 10_000;
 const LEGACY_EVIDENCE_FIELDS = new Set([
   "adapter",
   "blockedReason",
@@ -44,6 +45,7 @@ const SAFE_ACTIVITY_EVIDENCE_FIELDS = new Set([
 const TOOL_CALL_FIELDS = new Set(["name", "sequence", "skillId", "status"]);
 const USAGE_FIELDS = new Set(["inputTokens", "outputTokens", "totalTokens"]);
 const REQUEST_METRIC_FIELDS = new Set([
+  "startedAt",
   "sequence",
   "status",
   "inputItemCount",
@@ -54,7 +56,7 @@ const REQUEST_METRIC_FIELDS = new Set([
   "totalTokens",
   "durationMs",
 ]);
-const REQUEST_METRIC_STATUSES = new Set(["received", "failed"]);
+const REQUEST_METRIC_STATUSES = new Set(["started", "received", "failed"]);
 const EVIDENCE_STATUSES = new Set([
   "model_request_started",
   "model_response_received",
@@ -134,13 +136,21 @@ function normalizeRequestMetrics(value) {
   }
   let previousSequence = 0;
   return value.map((item) => {
-    exactObject(item, REQUEST_METRIC_FIELDS, "runtime_evidence_request_metric_invalid");
+    exactObject(item, REQUEST_METRIC_FIELDS, "runtime_evidence_request_metric_invalid", {
+      optionalFields: new Set(["startedAt"]),
+    });
+    if (Object.hasOwn(item, "startedAt") &&
+      (typeof item.startedAt !== "string" || !Number.isFinite(Date.parse(item.startedAt)) ||
+       new Date(item.startedAt).toISOString() !== item.startedAt)) {
+      throw evidenceError("runtime_evidence_request_metric_timestamp_invalid");
+    }
     const sequence = boundedInteger(item.sequence, "sequence", 1, 10_000);
     if (sequence <= previousSequence) {
       throw evidenceError("runtime_evidence_request_metric_sequence_invalid");
     }
     previousSequence = sequence;
     return Object.freeze({
+      ...(Object.hasOwn(item, "startedAt") ? { startedAt: item.startedAt } : {}),
       sequence,
       status: enumToken(item.status, REQUEST_METRIC_STATUSES, "request metric status"),
       inputItemCount: boundedInteger(item.inputItemCount, "inputItemCount", 0, 10_000),

@@ -80,3 +80,16 @@
 .feishu-status-light[data-state="current"] { background: #d79420; }
 .feishu-permission-list .feishu-status-light { margin-left: auto; margin-right: 4px; }
 .feishu-current-step { min-height: 100px; border-top: 1px solid var(--cockpit-line); padding-top: 4px; }
+.feishu-app-config { display: grid; gap: 10px; margin-top: 14px; max-width: 440px; }
+.feishu-app-config > label { display: grid; gap: 5px; color: var(--cockpit-muted); font-size: 12px; }
+.feishu-app-config input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--cockpit-line); border-radius: 6px; background: var(--cockpit-surface); color: var(--cockpit-ink); }
+.feishu-app-config > button { justify-self: start; }
+
+.feishu-permission-list summary { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--cockpit-line); cursor: pointer; }
+.feishu-permission-list table { width: 100%; font-size: 12px; text-align: left; border-collapse: collapse; }
+.feishu-permission-list th, .feishu-permission-list td { padding: 6px 8px; border-bottom: 1px solid var(--cockpit-line); }
+.feishu-permission-list td code { overflow-wrap: anywhere; }
+.subsystem-capability-switch { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.subsystem-capability-switch button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--cockpit-line); border-radius: 16px; background: transparent; color: inherit; cursor: pointer; }
+.subsystem-capability-switch button[aria-pressed="true"] { background: var(--cockpit-selected); border-color: currentColor; }
+.subsystem-capability-switch button span { font-size: 12px; opacity: .75; }

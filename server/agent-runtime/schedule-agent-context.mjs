@@ -1,5 +1,6 @@
 import { operationReceiptContextForExecutionOwnership } from "./operation-receipt-context.mjs";
 import crypto from "node:crypto";
+import { createNotificationSnapshot, hash as notificationHash } from "./schedule-notification-policy.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { projectScheduleFromRunConfiguration } from "./schedule-run-configuration.mjs";
 import { assembleDigitalEmployeeDependencyContext } from "./dependency-context.mjs";
@@ -78,7 +79,8 @@ export function createScheduleRunConfigurationResolver({ resolveEmployee, getBus
     const businessSkills = getBusinessSkills({ tenantScope: snapshot.tenantScope, employee });
     if (!Array.isArray(businessSkills)) throw failure("schedule_agent_skill_unavailable");
     const { dependencyContext } = resolveScheduleAgentDependencies({ employee, businessSkills, definition });
-    return { dependencyContext, taskModelBinding, providerTimeoutPolicy };
+    return { dependencyContext, taskModelBinding, providerTimeoutPolicy,
+      ...(Object.hasOwn(definition, "notificationPolicy") ? { notificationSnapshot: createNotificationSnapshot(employee, definition.notificationPolicy) } : {}) };
   };
 }
 
@@ -129,11 +131,16 @@ export function createScheduleAgentContextResolver({ resolveCurrent, resolveDefi
       }
       return authority;
     }
+    const frozenNotification = runConfiguration.configuration.notificationSnapshot;
+    if (Boolean(frozenNotification) !== Object.hasOwn(definition, "notificationPolicy") ||
+        (frozenNotification && notificationHash(frozenNotification.policy) !== notificationHash(definition.notificationPolicy))) {
+      throw failure("schedule_notification_snapshot_mismatch");
+    }
     const initial = await current();
     const lease = await resolveProviderLease({ employee, currentEmployee: initial.employee, task, taskModelBinding });
     if (!lease || lease.model !== taskModelBinding.model) throw failure("schedule_agent_model_unavailable");
     const executor = await createToolExecutor({ task, snapshot, trigger, signal, ownership, employee, currentEmployee: initial.employee,
-      dependencyContext, revalidate: current });
+      dependencyContext, definition, notificationSnapshot: runConfiguration.configuration.notificationSnapshot || null, revalidate: current });
     if (!executor || typeof executor.execute !== "function") throw failure("schedule_agent_tools_unavailable");
     // Recheck after asynchronous preparation and before each Tool invocation. The
     // wrapped executor still owns structured per-operation authorization/receipts.
@@ -150,6 +157,7 @@ export function createScheduleAgentContextResolver({ resolveCurrent, resolveDefi
       safeContext: { contractVersion: "schedule-agent-context.v1", schedule: {
         scheduledFor: trigger.scheduledFor, timezone: snapshot.timezone,
         taskDefinitionVersion: definition.taskDefinitionVersion,
+        notifications: frozenNotification?.policy.enabled ? "registered_targets_only" : "disabled",
       } },
     };
   };

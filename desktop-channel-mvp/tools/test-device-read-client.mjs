@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { createDeviceReadClient } from "../electron/device-read-client.mjs";
-import { FEISHU_CALENDAR_READ_DESCRIPTOR as descriptor } from "../shared/feishu-calendar-read-contract.mjs";
-import { DEVICE_READ_OPERATION_VERSION, deviceReadAdapterDigest, deviceReadOperationDigest } from "../shared/device-read-operation-v1.mjs";
-import { createDeviceReadTransport } from "../../server/agent-runtime/device-read-transport.mjs";
-import { createDeviceReadSessionRegistry } from "../../server/agent-runtime/device-read-session-registry.mjs";
+import { createDeviceExecutionClient } from "../electron/device-execution-client.mjs";
+import { CALENDAR_CACHE_CONTRACT as cacheContract } from "../shared/calendar-cache-contract.mjs";
+const descriptor={...cacheContract,adapterVersion:"fixture.v1",credentialMode:"device_local_current_user",risk:"read"};
+import { DEVICE_EXECUTION_OPERATION_VERSION, deviceExecutionAdapterDigest, deviceExecutionOperationDigest } from "../shared/device-execution-operation-v1.mjs";
+import { createDeviceExecutionTransport } from "../../server/agent-runtime/device-execution-transport.mjs";
+import { createDeviceExecutionSessionRegistry } from "../../server/agent-runtime/device-execution-session-registry.mjs";
 const session = { tenantScope: "synthetic-tenant", actorDigest: "a".repeat(64) };
-const sessions = createDeviceReadSessionRegistry({ resolveActor: value => value, adapterDigests: [deviceReadAdapterDigest(descriptor)] });
+const sessions = createDeviceExecutionSessionRegistry({ resolveActor: value => value, adapterDigests: [deviceExecutionAdapterDigest(descriptor)] });
 let actor = { key: "synthetic-actor", version: 1 }, claimed = false, completed = 0, reads = 0, validateAllowed = true, networkLoss = false, duringRead = () => {};
 let postedResult, projected=0, failures=0;
 const attemptId = `device_read_${"b".repeat(64)}`;
@@ -15,16 +16,16 @@ const dispatch = {
   async claimNext(identity) {
     if (claimed) return null;
     claimed = true;
-    const body = { contractVersion: DEVICE_READ_OPERATION_VERSION, taskId: "synthetic-task", toolCallId: "synthetic-call",
-      toolId: descriptor.toolId, operationId: descriptor.operationId, adapterDigest: deviceReadAdapterDigest(descriptor),
+    const body = { contractVersion: DEVICE_EXECUTION_OPERATION_VERSION, taskId: "synthetic-task", toolCallId: "synthetic-call",
+      toolId: descriptor.toolId, operationId: descriptor.operationId, adapterDigest: deviceExecutionAdapterDigest(descriptor),
       taskInputDigest: "c".repeat(64), actorDigest: identity.actorDigest, deviceSessionDigest: identity.deviceSessionDigest,
       expiresAt: new Date(Date.now() + 60_000).toISOString(), input };
-    return { attemptId, claim: { ...body, operationDigest: deviceReadOperationDigest(body) } };
+    return { attemptId, claim: { ...body, operationDigest: deviceExecutionOperationDigest(body) } };
   },
   async validateClaim() { return validateAllowed; },
   async complete(identity, body) { completed++; postedResult = body; return { ok: true, status: body.status }; },
 };
-const transport = createDeviceReadTransport({ sessions, dispatch, isManagedHttpsRequest: ({ requestContext }) => requestContext.https === true });
+const transport = createDeviceExecutionTransport({ sessions, dispatch, isManagedHttpsRequest: ({ requestContext }) => requestContext.https === true });
 const calls = [];
 const request = async (url, options) => {
   calls.push({ url, method: options.method });
@@ -41,7 +42,7 @@ const request = async (url, options) => {
   return new Response(JSON.stringify(response), { headers: { "Content-Type": "application/json" } });
 };
 let scheduled;
-const makeClient = () => createDeviceReadClient({ request, adapters: [{ ...descriptor, async execute() { reads++; duringRead(); return structuredClone(facts); } }],
+const makeClient = () => createDeviceExecutionClient({ request, adapters: [{ ...descriptor, async execute() { reads++; duringRead(); return structuredClone(facts); } }],
   onCompleted: value => {projected++;assert.deepEqual(value.result,facts);value.result.events[0].title="changed observer copy";}, onFailed:()=>{failures++;},
   actorContext: () => actor, isExpectedActor: (key, version) => key === actor.key && version === actor.version,
   setTimeoutFn: callback => { scheduled = callback; return {}; }, clearTimeoutFn: () => { scheduled = null; } });
@@ -61,7 +62,7 @@ claimed = false; duringRead = () => { actor = { key: "synthetic-other", version:
 client = makeClient(); const beforeSwap = completed; await client.start();
 assert.equal(completed, beforeSwap, "actor switch drops old body before result transport"); await client.stop();
 const badContext = { session, https: false, req: { headers: client.headers() } };
-assert.equal(transport.register({ body: { capabilities: [deviceReadAdapterDigest(descriptor)] }, requestContext: badContext }).ok, false);
-assert.equal(transport.register({ body: { capabilities: [deviceReadAdapterDigest(descriptor)], actorDigest: session.actorDigest }, requestContext: { ...badContext, https: true } }).ok, false);
+assert.equal(transport.register({ body: { capabilities: [deviceExecutionAdapterDigest(descriptor)] }, requestContext: badContext }).ok, false);
+assert.equal(transport.register({ body: { capabilities: [deviceExecutionAdapterDigest(descriptor)], actorDigest: session.actorDigest }, requestContext: { ...badContext, https: true } }).ok, false);
 assert.equal((await transport.complete({ attemptId, body: { status: "failed", operationDigest: "c".repeat(64), result: facts }, requestContext: { ...badContext, https: true } })).ok, false);
 console.log("Main Device client fixed transport, live checks, private delivery, actor change and no replay checks passed");

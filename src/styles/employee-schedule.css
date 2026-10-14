@@ -430,3 +430,9 @@
 .employee-schedule-sheet .schedule-action:disabled { opacity: 0.45; box-shadow: none; }
 .employee-schedule-sheet [role="alert"], .employee-schedule-panel [role="alert"] { color: #c5221f; }
 .employee-schedule-sheet [role="status"] { color: #1967d2; }
+
+.employee-schedule-notifications { display: grid; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid var(--line, #dce4ed); border-radius: 8px; }
+.employee-schedule-notifications legend { font-size: 12px; padding: 0 4px; }
+.employee-schedule-notifications label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.employee-schedule-notifications input[type="checkbox"] { width: 15px; height: 15px; margin: 0; }
+.employee-schedule-notifications small { color: var(--muted, #66788b); font-size: 12px; line-height: 1.5; }

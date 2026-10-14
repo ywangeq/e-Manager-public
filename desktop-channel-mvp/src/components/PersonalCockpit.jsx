@@ -15,7 +15,8 @@ import { CockpitSentinel } from "./CockpitSentinel.jsx";
 import { useCockpitSentinelState } from "../hooks/useCockpitSentinelState.js";
 import { ProjectGroupWorkspace } from "./ProjectGroupWorkspace.jsx";
 import { MaximizeButton } from "./MaximizeButton.jsx";
-import { cockpitGoalStatus, cockpitOverview, cockpitAttention, cockpitWorkItems, cockpitFilterItems } from "../lib/personalCockpitModel.js";
+import { EnterpriseLoginProgress } from "./EnterpriseLoginProgress.jsx";
+import { cockpitGoalStatus, cockpitOverview, cockpitAttention, cockpitLoadedWorkItems, cockpitFilterItems } from "../lib/personalCockpitModel.js";
 import { automationTaskTitle, upcomingAutomations } from "../lib/automationCalendar.js";
 import { runStatusLabel } from "../lib/groupRunHistory.js";
 import { cockpitRecordTime, groupStepProgress } from "../lib/cockpitProgressPresentation.js";
@@ -42,13 +43,13 @@ function intervalLabel(seconds) {
 }
 
 export function useCockpitSources(desktopApi, authenticated, enabled = true) {
-  const [sources, setSources] = useState({ goals: [], automations: [], interactions: [], interactionPhase: "loading", goalPhase: "loading", automationPhase: "loading" });
+  const [sources, setSources] = useState({ goals: [], automations: [], notifications: [], interactions: [], interactionPhase: "loading", goalPhase: "loading", automationPhase: "loading" });
   const [revision, setRevision] = useState(0);
   const refreshRef = useRef(() => {});
   const runCacheRef = useRef(null);
   const [runDetails, setRunDetails] = useState({});
   useEffect(() => {
-    setSources({ goals: [], automations: [], interactions: [], interactionPhase: "loading", goalPhase: "loading", automationPhase: "loading" });
+    setSources({ goals: [], automations: [], notifications: [], interactions: [], interactionPhase: "loading", goalPhase: "loading", automationPhase: "loading" });
   }, [desktopApi, authenticated]);
   useEffect(() => {
     if (!authenticated) return undefined;
@@ -67,11 +68,11 @@ export function useCockpitSources(desktopApi, authenticated, enabled = true) {
           const items = result?.ok && Array.isArray(result[field]) ? result[field] : null;
           const visible = kind === "goals" && items ? items.filter((item, index) => items.findIndex(other => other.goalId === item.goalId) === index) : items;
           if (kind === "automations") runCache.update(items || []);
-          setSources((previous) => ({ ...previous, [kind]: visible || [], [phase]: items ? "ready" : "error" }));
+          setSources((previous) => ({ ...previous, [kind]: visible || [], ...(kind === "automations" ? { notifications: items && Array.isArray(result.notifications) ? result.notifications : [] } : {}), [phase]: items ? "ready" : "error" }));
         }).catch(() => {
           if (!current) return;
           if (kind === "automations") runCache.update([]);
-          setSources((previous) => ({ ...previous, [kind]: [], [phase]: "error" }));
+          setSources((previous) => ({ ...previous, [kind]: [], ...(kind === "automations" ? { notifications: [] } : {}), [phase]: "error" }));
         }).finally(() => pending.delete(kind));
       };
       if (enabled) settle("goals", "goalPhase", () => desktopApi?.groupStudio?.history?.(), "items");
@@ -85,9 +86,13 @@ export function useCockpitSources(desktopApi, authenticated, enabled = true) {
     return () => { current = false; runCache.dispose(); if (runCacheRef.current === runCache) runCacheRef.current = null; refreshRef.current = () => {}; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, [desktopApi, authenticated, enabled]);
   return {
-    ...(authenticated ? sources : { goals: [], automations: [], interactions: [], interactionPhase: "loading", goalPhase: "idle", automationPhase: "idle" }),
+    ...(authenticated ? sources : { goals: [], automations: [], notifications: [], interactions: [], interactionPhase: "loading", goalPhase: "idle", automationPhase: "idle" }),
     refresh: () => { refreshRef.current(); setRevision((value) => value + 1); },
     refreshRevision: revision,
+    reportRead: ({ automationId, taskId }) => setSources(previous => ({ ...previous,
+      notifications: previous.notifications.map(value => value.automationId === automationId && value.taskId === taskId
+        ? { ...value, readAt: value.readAt || new Date().toISOString() } : value),
+    })),
     runDetails: authenticated ? runDetails : {},
     ensureRuns: (id, options) => runCacheRef.current?.read(id, options),
   };
@@ -101,13 +106,9 @@ function Empty({ children }) {
   return <p className="cockpit-empty">{children}</p>;
 }
 
-function TaskActivityRail({ sources, myTasks, employees, onOpenGoal, onOpenTasks }) {
+function TaskActivityRail({ sources, myTasks, employees, onOpenGoal, onOpenTasks, onOpenInteraction }) {
   const [filter, setFilter] = useState("all");
-  const items = cockpitFilterItems(cockpitWorkItems({
-    tasks: myTasks.phase === "ready" ? myTasks.page.tasks : [],
-    goals: sources.goalPhase === "ready" ? sources.goals : [],
-    automations: sources.automationPhase === "ready" ? sources.automations : [],
-  }), filter).sort((a, b) => (Date.parse(cockpitRecordTime(b)?.value) || 0) - (Date.parse(cockpitRecordTime(a)?.value) || 0));
+  const items = cockpitFilterItems(cockpitLoadedWorkItems(myTasks, sources), filter);
   const loading = [myTasks.phase, sources.goalPhase, sources.automationPhase].some(phase => phase === "loading" || phase === "idle");
   const failed = [myTasks.phase, sources.goalPhase, sources.automationPhase].includes("error");
   return <aside className="cockpit-activity-rail" aria-label="任务动态">
@@ -121,10 +122,10 @@ function TaskActivityRail({ sources, myTasks, employees, onOpenGoal, onOpenTasks
       const name = entry.item.employeeName || employee?.name || (entry.kind === "goal" ? "Group 协作" : "数字员工");
       const time = cockpitRecordTime(entry);
       const portrait = employee ? employeeCharacterFor(employee)?.staticSrc : null;
-      const row = <button type="button" className="cockpit-activity-row" data-tone={cockpitStatusTone(entry.status)} onClick={() => entry.kind === "goal" ? onOpenGoal(entry.item.goalId) : entry.kind === "automation" ? onOpenTasks("automations", entry.item) : onOpenTasks("all", null, entry.item.id)}>
+      const row = <button type="button" className="cockpit-activity-row" data-tone={cockpitStatusTone(entry.status)} onClick={() => entry.kind === "interaction" ? onOpenInteraction?.(entry.item) : entry.kind === "goal" ? onOpenGoal(entry.item.goalId) : entry.kind === "automation" ? onOpenTasks("automations", entry.item) : onOpenTasks("all", null, entry.item.id)}>
         <span className="cockpit-activity-dot" aria-hidden="true" />
         {entry.kind !== "goal" ? <span className="cockpit-activity-avatar" aria-hidden="true">{portrait ? <img src={portrait} alt="" draggable={false} /> : <ListChecks size={18} />}</span> : null}
-        <span className="cockpit-activity-copy"><span className="cockpit-activity-title"><strong>{entry.title}</strong><em>{entry.kind === "task" ? entry.item.statusLabel || runStatusLabel(entry.status) : entry.kind === "automation" ? entry.status === "attention_required" ? "需要关注" : "定时规则" : runStatusLabel(entry.status)}</em></span><small>{name}</small>{time ? <time dateTime={time.value}>{time.label} {compactTime(time.value)}</time> : <small>记录时间暂不可用</small>}{entry.kind === "task" && entry.item.nextGate ? <small>{entry.item.nextGate}</small> : null}</span>
+        <span className="cockpit-activity-copy"><span className="cockpit-activity-title"><strong>{entry.title}</strong><em>{entry.kind === "interaction" ? entry.action : entry.kind === "task" ? entry.item.statusLabel || runStatusLabel(entry.status) : entry.kind === "automation" ? entry.status === "attention_required" ? "需要关注" : "定时规则" : runStatusLabel(entry.status)}</em></span><small>{name}</small>{time ? <time dateTime={time.value}>{time.label} {compactTime(time.value)}</time> : <small>记录时间暂不可用</small>}{entry.kind === "task" && entry.item.nextGate ? <small>{entry.item.nextGate}</small> : null}</span>
       </button>;
       return entry.kind === "goal" ? <div key={entry.key} className="cockpit-activity-goal"><CockpitGroupParticipants goal={entry.item} employees={employees} />{row}</div> : <div key={entry.key}>{row}</div>;
     })}</div>
@@ -136,7 +137,7 @@ function PreviewGroupWorkspace({ onBack }) {
   return <div className="cockpit-workbench-preview"><header><button type="button" onClick={onBack}>返回驾驶舱</button><span>Group Studio 3.0 · 工作台结构预览</span></header><div><span>目标与计划</span><span>Group 成员与依赖</span><span>执行与复核</span></div><p>此页仅展示入口位置。浏览器预览没有 Group 授权连接，无法创建目标或执行；已登录的 Desktop 会打开原工作台。</p></div>;
 }
 
-export function PersonalCockpit({ expanded = true, displayVersion = "", authenticated, actor, authError, onLogin, onLogout, desktopApi, employees = [], bootstrapReady, catalogPhase = "idle", onRefreshCatalog, myTasks, onOpenEmployeeConversation = null, onSelectEmployeeConversation = null, renderEmployeeConversation = null, employeeConversationState = null }) {
+export function PersonalCockpit({ expanded = true, displayVersion = "", authenticated, authPhase = "idle", actor, authError, onLogin, onLogout, desktopApi, employees = [], bootstrapReady, catalogPhase = "idle", onRefreshCatalog, myTasks, onOpenEmployeeConversation = null, onSelectEmployeeConversation = null, renderEmployeeConversation = null, employeeConversationState = null }) {
   const [screen, setScreen] = useState("overview");
   const connections = useSubsystemConnections(desktopApi, authenticated && bootstrapReady);
   const [selectedConnectionId, setSelectedConnectionId] = useState("");
@@ -151,7 +152,7 @@ export function PersonalCockpit({ expanded = true, displayVersion = "", authenti
   const sources = useCockpitSources(desktopApi, authenticated, screen !== "group");
   const sentinelPresentation = useCockpitSentinelState({ authenticated, taskPhase: myTasks.phase, tasks: myTasks.page.tasks, sources });
   const overview = useMemo(() => cockpitOverview({ tasks: myTasks.page.tasks, automations: sources.automations, goals: sources.goals }), [myTasks.page, sources.automations, sources.goals]);
-  const attention = useMemo(() => cockpitAttention({ tasks: myTasks.phase === "error" ? [] : myTasks.page.tasks, goals: sources.goals, automations: sources.automations, interactions: sources.interactions }), [myTasks.page, myTasks.phase, sources.goals, sources.automations, sources.interactions]);
+  const attention = useMemo(() => cockpitAttention({ tasks: myTasks.phase === "error" ? [] : myTasks.page.tasks, goals: sources.goals, automations: sources.automations, interactions: sources.interactions, notifications: sources.notifications }), [myTasks.page, myTasks.phase, sources.goals, sources.automations, sources.interactions, sources.notifications]);
   const availableEmployees = authenticated && desktopApi && bootstrapReady
     ? employees.filter((employee, index) => employee.id && employee.access?.selectable === true && employee.access?.callable === true && employees.findIndex(other => other.id === employee.id) === index)
     : null;
@@ -192,17 +193,17 @@ export function PersonalCockpit({ expanded = true, displayVersion = "", authenti
     {authenticated && screen === "overview" ? <div className="cockpit-resizer is-left" {...layout.separator("left")} /> : null}
     <div className="cockpit-main">
       <header className="cockpit-topbar"><div><span className="cockpit-online-dot" aria-hidden="true" />{authenticated ? "当前账号的工作概览" : "登录后查看个人工作"}{displayVersion ? ` · ${displayVersion}` : ""}</div><div className="cockpit-top-actions">{desktopApi ? <><MaximizeButton desktopApi={desktopApi} /><button type="button" aria-label="收起到桌面值守" title="收起到桌面值守" onClick={() => desktopApi.setExpanded?.(false)}><Minus size={18} /></button></> : null}<button type="button" title="刷新概览" aria-label="刷新概览" onClick={() => { sources.refresh(); void myTasks.refresh(); void onRefreshCatalog?.(); }} disabled={!authenticated}><ArrowClockwise size={18} /></button><span className="cockpit-profile">{actor?.name || "企业用户"}</span>{authenticated ? <button type="button" title="退出登录" aria-label="退出登录" onClick={onLogout}><SignOut size={18} /></button> : null}</div></header>
-      {!authenticated ? <div className="cockpit-auth"><div><span className="cockpit-eyebrow">PERSONAL WORKSPACE</span><h1>先确认你的企业身份</h1><p>登录后汇总当前用户可见的任务、定时任务与 Group 目标；不同来源无法读取时分别说明。</p><button type="button" className="cockpit-primary" onClick={onLogin}>企业认证登录 <ArrowRight size={17} /></button>{authError ? <p role="alert">{authError}</p> : null}</div></div> : <div className="cockpit-scroll" ref={scrollRef}>
+      {!authenticated ? <div className="cockpit-auth">{authPhase !== "idle" ? <EnterpriseLoginProgress phase={authPhase} /> : <div><span className="cockpit-eyebrow">PERSONAL WORKSPACE</span><h1>先确认你的企业身份</h1><p>登录后汇总当前用户可见的任务、定时任务与 Group 目标；不同来源无法读取时分别说明。</p><button type="button" className="cockpit-primary" onClick={onLogin}>企业认证登录 <ArrowRight size={17} /></button>{authError ? <p role="alert">{authError}</p> : null}</div>}</div> : <div className="cockpit-scroll" ref={scrollRef}>
         {screen === "subsystems" ? <div className="cockpit-task-view"><div className="cockpit-heading"><div><h1>子系统</h1><p>连接你的工作账号，查看认证和权限状态。</p></div><CockpitClock compact /></div><SubsystemConnections source={connections} desktopApi={desktopApi} initialSelectedId={selectedConnectionId} /></div> : screen === "content" ? <div className="cockpit-task-view"><div className="cockpit-heading"><h1>我的内容</h1><CockpitClock compact /></div><CockpitContentWorkspace sources={sources} myTasks={myTasks} employees={availableEmployees || []} desktopApi={desktopApi} onOpenGoal={openGoal} onOpenTask={taskId => openTasks("all", null, taskId)} /></div> : screen === "tasks" ? <div className="cockpit-task-view">
           <div className="cockpit-heading"><div><span className="cockpit-eyebrow">GROUP STUDIO / WORK QUEUE</span><h1>{taskFilter === "automations" ? "定时任务" : "我的任务"}</h1>{taskFilter !== "automations" ? <p>按事项跟进进度、处理阻塞并查看交付；协作步骤在目标详情展开。</p> : null}</div><CockpitClock /></div>
           {!desktopApi ? <div className="cockpit-preview-note">本地交互预览：Runtime 任务为演示；Group 与定时来源未连接，不会伪造记录。</div> : null}
-          <CockpitTaskWorkspace myTasks={myTasks} sources={sources} desktopApi={desktopApi} filter={taskFilter} onFilter={(filter) => openTasks(filter)} selectedTaskId={selectedTaskId} onSelectTask={setSelectedTaskId} selectedAutomation={selectedAutomation} onOpenGoal={openGoal} onOpenInteraction={(item) => onOpenEmployeeConversation?.({employeeId:item.employeeId,interactionId:item.id})} onOpenAutomation={(item) => openTasks("automations", item)} />
+          <CockpitTaskWorkspace key={myTasks.actorIdentity} myTasks={myTasks} sources={sources} desktopApi={desktopApi} filter={taskFilter} onFilter={(filter) => openTasks(filter)} selectedTaskId={selectedTaskId} onSelectTask={setSelectedTaskId} selectedAutomation={selectedAutomation} onOpenGoal={openGoal} onOpenInteraction={(item) => onOpenEmployeeConversation?.({employeeId:item.employeeId,interactionId:item.id})} onOpenAutomation={(item) => openTasks("automations", item)} />
         </div> : <>
         <div className="cockpit-heading"><div><div className="cockpit-product-name"><Sparkle size={22} aria-hidden="true" /><strong>Group Studio</strong></div><h1>个人驾驶舱</h1><CockpitClock compact /></div><button type="button" className="cockpit-primary" onClick={() => openGoal()}><Plus size={18} aria-hidden="true" />{desktopApi ? "新建目标" : "查看工作台布局"}</button></div>
         <div className="cockpit-overview-time"><div className="cockpit-employee-count"><span role="status">可用员工 <strong>{availableEmployeeCount ?? "—"}</strong>{availableEmployeeCount === null ? <small>{catalogPhase === "error" ? "暂时无法获取" : desktopApi ? "正在同步" : "未连接"}</small> : null}</span>{availableEmployees ? <CockpitEmployeeStack employees={availableEmployees} /> : null}</div></div>
         {!desktopApi ? <div className="cockpit-preview-note">交互预览数据：任务为本地演示，Group 目标及定时任务没有真实连接。</div> : null}
         <div className="cockpit-stats" aria-label="工作概览指标">
-          <CockpitMetricCard data-tone="attention" onClick={() => openTasks("attention")}><span>待我处理</span><strong>{missingSources || loadingSources || loadingTasks ? "—" : attention.length}</strong><small>{missingSources ? "部分来源不可用" : "审批、确认计划与验收交付"}</small><i className="cockpit-stat-icon" aria-hidden="true"><WarningCircle size={26} /></i></CockpitMetricCard>
+          <CockpitMetricCard data-tone="attention" onClick={() => openTasks("attention")}><span>待我处理</span><strong>{missingSources || loadingSources || loadingTasks ? "—" : attention.length}</strong><small>{missingSources ? "部分来源不可用" : "审批、确认计划、验收交付与汇报"}</small><i className="cockpit-stat-icon" aria-hidden="true"><WarningCircle size={26} /></i></CockpitMetricCard>
           <CockpitMetricCard data-tone="active" onClick={() => openTasks("active")}><span>正在执行</span><strong>{taskUnavailable || loadingTasks || sources.goalPhase !== "ready" ? "—" : overview.runningTasks.length + overview.runningGoals.length}</strong><small>当前页进行中的事项</small><i className="cockpit-stat-icon" aria-hidden="true"><SpinnerGap size={26} /></i></CockpitMetricCard>
           <CockpitMetricCard data-tone="neutral" onClick={() => openTasks("queued")}><span>排队等待</span><strong>{taskUnavailable || loadingTasks || sources.goalPhase !== "ready" ? "—" : overview.queuedTasks.length}</strong><small>查看队列与执行顺序</small><i className="cockpit-stat-icon" aria-hidden="true"><Clock size={26} /></i></CockpitMetricCard>
           <CockpitMetricCard data-tone="success" onClick={() => openTasks("recent")}><span>最近完成</span><strong>{taskUnavailable || loadingTasks || sources.goalPhase !== "ready" ? "—" : overview.completedTasks.length + overview.acceptedGoals.length}</strong><small>当前页已完成任务 · 查看结果</small><i className="cockpit-stat-icon" aria-hidden="true"><CheckCircle size={26} /></i></CockpitMetricCard>
@@ -238,6 +239,6 @@ export function PersonalCockpit({ expanded = true, displayVersion = "", authenti
       </div>}
     </div>
     {authenticated && screen === "overview" ? <div className="cockpit-resizer is-right" {...layout.separator("right")} /> : null}
-    {authenticated && screen === "overview" ? <TaskActivityRail sources={sources} myTasks={myTasks} employees={bootstrapReady ? employees : []} onOpenGoal={openGoal} onOpenTasks={openTasks} /> : null}
+    {authenticated && screen === "overview" ? <TaskActivityRail sources={sources} myTasks={myTasks} employees={bootstrapReady ? employees : []} onOpenGoal={openGoal} onOpenTasks={openTasks} onOpenInteraction={item => onOpenEmployeeConversation?.({employeeId:item.employeeId,interactionId:item.id})} /> : null}
   </main>;
 }

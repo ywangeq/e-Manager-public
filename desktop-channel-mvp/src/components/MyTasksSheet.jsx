@@ -1,4 +1,5 @@
 import { PersonalAutomationsPanel } from "./PersonalAutomationsPanel.jsx";
+import { MarkdownMessage } from "./MarkdownMessage.jsx";
 import { ArtifactDeliveryEntry } from "./ArtifactDeliveryEntry.jsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -7,7 +8,6 @@ import {
   CaretRight,
   CaretUp,
   CheckCircle,
-  DownloadSimple,
   DotsSixVertical,
   HourglassMedium,
   SpinnerGap,
@@ -273,50 +273,35 @@ function TaskRow({
   );
 }
 
-export function TaskDetails({ feedbackState, onDeliverArtifact, onFeedback, onInspectArtifact, state, task }) {
-  if (!state || state.phase === "loading") return <div className="my-task-details is-loading"><SpinnerGap size={14} className="spin" />正在读取 Center 安全详情</div>;
-  if (state.phase === "error") return <div className="my-task-details is-error">{state.error || "任务详情暂时不可用"}</div>;
+export function TaskDetails({ feedbackState, onDeliverArtifact, onFeedback, onInspectArtifact, state, task,
+  onOpenLink = url => globalThis.window?.desktopChannel?.openExternal?.(url) }) {
+  if (!state || state.phase === "loading") return <div className="my-task-details is-loading"><SpinnerGap size={14} className="spin" />正在读取任务产物…</div>;
+  if (state.phase === "error") return <div className="my-task-details is-error">{state.error || "任务产物暂时不可用"}</div>;
   const detail = state.detail;
-  if (!detail) return <div className="my-task-details is-loading">等待 canonical 任务详情</div>;
+  if (!detail) return <div className="my-task-details is-loading">等待任务产物</div>;
   const events = detail.events.slice(-6);
-  return (
-    <div className="my-task-details">
-      <div className="my-task-detail-heading">
-        <strong>任务时间线</strong>
-        <span>已同步至 #{detail.lastSeq || 0}{state.connectionState ? ` · ${connectionLabel(state.connectionState)}` : ""}</span>
+  const artifacts = detail.artifacts || [];
+  return <div className="my-task-details">
+    {detail.displayCache?.source === "local_encrypted_cache" ? <p className="my-task-note">本机缓存 · {new Date(detail.displayCache.savedAt).toLocaleString()} 保存</p> : null}
+    {detail.result ? <section className="my-task-result">
+      <div className="my-task-result-heading"><strong>任务产物</strong>
+        {task?.status === "completed" && onFeedback ? <TaskFeedbackActions state={feedbackState} onFeedback={onFeedback} task={task} /> : null}
       </div>
-      {detail.outputManifest ? <div className="my-task-output-summary">
-        <DownloadSimple size={12} />
-        <span>{detail.outputManifest.summaryLabel}</span>
-      </div> : null}
-      <ol className="my-task-timeline">
-        {events.map((event) => {
-          const presentation = desktopTaskEventPresentation(event);
-          return <li key={event.seq}>
-            {presentation.status === "completed" || presentation.status === "done" ? <CheckCircle size={12} /> : presentation.status === "running" ? <SpinnerGap size={12} className="spin" /> : <WarningCircle size={12} />}
-            <span>{presentation.label}</span><small>#{event.seq}</small>
-          </li>;
-        })}
-      </ol>
-      {detail.result ? <section className="my-task-result">
-        <div className="my-task-result-heading">
-          <strong>安全结果</strong>
-          {task?.status === "completed" && onFeedback ? <TaskFeedbackActions
-            state={feedbackState}
-            onFeedback={onFeedback}
-            task={task}
-          /> : null}
-        </div>
-        <p>{detail.result.text}</p>
-      </section> : null}
-      {detail.artifacts.map((reference) => <ArtifactDeliveryEntry
-        key={reference.artifactId}
-        gate={{ ...reference, ready: true }}
-        onDeliverArtifact={onDeliverArtifact}
-        onInspectArtifact={onInspectArtifact}
-      />)}
-    </div>
-  );
+      <MarkdownMessage content={detail.result.text} onOpenLink={onOpenLink} />
+    </section> : null}
+    {artifacts.map(reference => <ArtifactDeliveryEntry key={reference.artifactId} gate={{ ...reference, ready: true }} onDeliverArtifact={onDeliverArtifact} onInspectArtifact={onInspectArtifact} />)}
+    {!detail.result && !artifacts.length ? <p>暂无可查看的产物。</p> : null}
+    <details className="my-task-run-details"><summary>运行记录</summary>
+      <div className="my-task-detail-heading"><span>记录至 #{detail.lastSeq || 0}{state.connectionState ? ` · ${connectionLabel(state.connectionState)}` : ""}</span></div>
+      <ol className="my-task-timeline">{events.map(event => {
+        const presentation = desktopTaskEventPresentation(event);
+        return <li key={event.seq}>
+          {presentation.status === "completed" || presentation.status === "done" ? <CheckCircle size={12} /> : presentation.status === "running" ? <SpinnerGap size={12} className="spin" /> : <WarningCircle size={12} />}
+          <span>{presentation.label}</span><small>#{event.seq}</small>
+        </li>;
+      })}</ol>
+    </details>
+  </div>;
 }
 
 function connectionLabel(value) {

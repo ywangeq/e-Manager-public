@@ -16,12 +16,28 @@ export function createDesktopMyTasksService({
   isExpectedActor,
   onListFailure = () => {},
   onListProjection = () => {},
+  displayCache = null,
+  centerScope = () => ({}),
+  canReadCachedDetail = () => true,
 } = {}) {
   if (typeof desktopFetch !== "function" || typeof isExpectedActor !== "function") {
     throw new TypeError("desktop My Tasks service dependencies are required");
   }
+  const revisions = new Map(), inFlightDetails = new Map(), blockedCacheScopes = new Set();
+  const cacheEpochs = new Map();
+  const scopeFor = (reference, actorKey) => ({ ...centerScope(), actorKey, ...reference });
+  const scopeKey = scope => JSON.stringify(scope);
+  const actorScopeKey = scope => scopeKey({ ...scope, employeeId: undefined, taskId: undefined });
+  function blockCache(scope) {
+    const key = actorScopeKey(scope);
+    cacheEpochs.set(key, (cacheEpochs.get(key) || 0) + 1);
+    blockedCacheScopes.add(key);
+    void displayCache?.clearActor(scope).catch(() => {});
+  }
 
   async function list({ expectedActorContextVersion, expectedActorKey } = {}) {
+    const scope = scopeFor({}, expectedActorKey);
+    const epoch = cacheEpochs.get(actorScopeKey(scope)) || 0;
     try {
       assertActor(expectedActorKey, expectedActorContextVersion);
       const response = await desktopFetch("/api/me/runtime-tasks", {
@@ -29,12 +45,20 @@ export function createDesktopMyTasksService({
       });
       const data = await response.json().catch(() => ({}));
       assertActor(expectedActorKey, expectedActorContextVersion);
+      if ([401, 403].includes(response.status)) throw serviceError("desktop_my_tasks_access_denied");
       if (!response.ok) throw serviceError(data?.error || "desktop_my_tasks_list_failed");
+      if (epoch !== (cacheEpochs.get(actorScopeKey(scope)) || 0) || scopeKey(scope) !== scopeKey(scopeFor({}, expectedActorKey)))
+        throw serviceError("desktop_my_tasks_actor_changed");
       const page = normalizeDesktopMyTasksPage(data);
+      blockedCacheScopes.delete(actorScopeKey(scope));
+      for (const task of page.tasks) revisions.set(scopeKey(scopeFor({employeeId:task.employeeId,taskId:task.id},expectedActorKey)),task.revision);
+      while (revisions.size > 1000) revisions.delete(revisions.keys().next().value);
       onListProjection(page);
       return page;
     } catch (error) {
-      onListFailure();
+      if (error?.code === "desktop_my_tasks_access_denied" && isExpectedActor(expectedActorKey, expectedActorContextVersion) &&
+        epoch === (cacheEpochs.get(actorScopeKey(scope)) || 0)) blockCache(scope);
+      if (isExpectedActor(expectedActorKey, expectedActorContextVersion) && error?.code !== "desktop_my_tasks_actor_changed") onListFailure();
       throw error;
     }
   }
@@ -99,11 +123,42 @@ export function createDesktopMyTasksService({
     return normalizeDesktopMyTaskFeedbackReceipt(data, normalized);
   }
 
-  async function detail({ employeeId, taskId, expectedActorContextVersion, expectedActorKey } = {}) {
+  async function detail({ employeeId, taskId, expectedActorContextVersion, expectedActorKey, force = false } = {}) {
+    assertActor(expectedActorKey, expectedActorContextVersion);
+    if (typeof force !== "boolean") throw serviceError("desktop_my_task_detail_request_invalid");
+    const reference = desktopMyTaskReference({ employeeId, taskId });
+    const scope = scopeFor(reference, expectedActorKey), key = scopeKey(scope);
+    const epoch = cacheEpochs.get(actorScopeKey(scope)) || 0;
+    const isCurrent = () => isExpectedActor(expectedActorKey, expectedActorContextVersion) &&
+      epoch === (cacheEpochs.get(actorScopeKey(scope)) || 0) &&
+      scopeKey(scopeFor(reference, expectedActorKey)) === key;
+    let revision = revisions.get(key) || 0;
     try {
-      return await readDetail({ employeeId, taskId, expectedActorContextVersion, expectedActorKey });
+      if (!force && displayCache && canReadCachedDetail() && !blockedCacheScopes.has(actorScopeKey(scope))) {
+        const cached = await displayCache.read(scope, { revision,
+          isCurrent: () => isCurrent() && canReadCachedDetail() && !blockedCacheScopes.has(actorScopeKey(scope)) }).catch(() => null);
+        if (!isCurrent()) throw serviceError("desktop_my_tasks_actor_changed");
+        if (cached && canReadCachedDetail() && revision === (revisions.get(key) || 0) && !blockedCacheScopes.has(actorScopeKey(scope))) return cached;
+      }
+      revision = revisions.get(key) || 0;
+      const requestKey = `${key}:${expectedActorContextVersion}:${epoch}:${revision}:${force}`;
+      if (!inFlightDetails.has(requestKey)) {
+        const promise = readDetail({ employeeId, taskId, expectedActorContextVersion, expectedActorKey })
+          .then(async value => {
+            if (!isCurrent()) throw serviceError("desktop_my_tasks_actor_changed");
+            await displayCache?.write(scope, value, { revision,
+              isCurrent: () => isCurrent() && !blockedCacheScopes.has(actorScopeKey(scope)) && revision === (revisions.get(key) || 0) }).catch(() => {});
+            if (!isCurrent()) throw serviceError("desktop_my_tasks_actor_changed");
+            return value;
+          }).finally(() => inFlightDetails.delete(requestKey));
+        inFlightDetails.set(requestKey, promise);
+      }
+      return await inFlightDetails.get(requestKey);
     } catch (error) {
-      if (/access_denied|actor_changed/.test(String(error?.code || error?.message || ""))) onListFailure();
+      if (error?.code === "desktop_my_tasks_access_denied" && isCurrent()) {
+        onListFailure();
+        blockCache(scope);
+      }
       throw error;
     }
   }

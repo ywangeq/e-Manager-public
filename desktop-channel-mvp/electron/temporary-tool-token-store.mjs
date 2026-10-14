@@ -15,12 +15,19 @@ function createTemporaryToolCredentialStore({
   const credentials = new Map();
   let initialized = false;
   let persistQueue = Promise.resolve();
+  let initializePromise = null;
 
   async function initialize() {
     if (initialized) return;
+    if (initializePromise) return initializePromise;
+    initializePromise = initializeOnce().finally(() => {initializePromise = null;});
+    return initializePromise;
+  }
+
+  async function initializeOnce() {
+    if (!(await canPersist())) return;
+    const records = await persistence.load();
     initialized = true;
-    if (!canPersist()) return;
-    const records = await persistence.load().catch(() => []);
     let changed = false;
     for (const record of Array.isArray(records) ? records : []) {
       const item = normalizePersistedRecord(record);
@@ -44,7 +51,9 @@ function createTemporaryToolCredentialStore({
     const expiresAt = tokenExpiry(token, now(), ttlMs);
     if (expiresAt <= now()) return safeStatus(safeToolId, "expired");
 
-    const item = canPersist()
+    const persistent = await canPersist();
+    if (persistent && !initialized) await initialize();
+    const item = persistent
       ? {
           actorKeyHash,
           toolId: safeToolId,
@@ -89,7 +98,8 @@ function createTemporaryToolCredentialStore({
         ? await encryption.decrypt(item.encryptedToken)
         : item.token;
       return bearerTokenFromClipboard(`Bearer ${token}`) ? `Bearer ${token}` : "";
-    } catch {
+    } catch (error) {
+      if (error?.code === "encryption_unavailable") return "";
       credentials.delete(key);
       await persist();
       return "";
@@ -110,12 +120,14 @@ function createTemporaryToolCredentialStore({
     await persist();
   }
 
-  function canPersist() {
-    return Boolean(persistence && encryption?.isAvailable?.());
+  async function canPersist() {
+    return Boolean(persistence && await encryption?.isAvailable?.());
   }
 
   async function persist() {
-    if (!canPersist()) return;
+    if (!(await canPersist())) return;
+    if (!initialized) await initialize();
+    if (!initialized) return;
     const records = [...credentials.values()]
       .filter((item) => item.storage === "encrypted_local")
       .map(({ actorKeyHash, toolId, encryptedToken, expiresAt }) => ({ actorKeyHash, toolId, encryptedToken, expiresAt }));

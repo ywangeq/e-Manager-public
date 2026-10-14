@@ -1,3 +1,4 @@
+import { safeRuntimeDocument } from "../skill-runtime-document.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { resolveEffectiveSkillScope } from "./skill-scope-resolver.mjs";
 import { resolveSkillRuntimeExecutionProfile } from "./skill-runtime-profile.mjs";
@@ -5,10 +6,6 @@ import { resolveToolAuthorizationPolicy } from "./tool-authorization-policy.mjs"
 import { normalizeSkillToolCompletionPolicies } from "./skill-tool-completion-policy.mjs";
 
 const DEPENDENCY_CONTEXT_CONTRACT = "digital-employee-runtime-dependency-context.v2";
-const maxRuntimeInstructionChars = 64 * 1024;
-const maxRuntimeReferenceChars = 32 * 1024;
-const maxRuntimeReferenceTotalChars = 96 * 1024;
-const maxRuntimeReferencesPerSkill = 8;
 
 function assembleDigitalEmployeeDependencyContext({
   businessSkills = [],
@@ -164,6 +161,11 @@ function safeSkill(skill = {}, fallbackId = "") {
       reason: cleanId(skill?.runtimeEligibility?.reason),
     },
     runtimeExecutionProfile: resolveSkillRuntimeExecutionProfile(skill),
+    ...(skill?.contractDigest ? {contractDigest:cleanText(skill.contractDigest)} : {}),
+    ...((skill?.skillPackageIdentity?.reviewContractDigest || skill?.reviewContractDigest) ? {
+      reviewContractSource:cleanId(skill?.skillPackageIdentity?.reviewContractSource || skill?.reviewContractSource),
+      reviewContractDigest:cleanText(skill?.skillPackageIdentity?.reviewContractDigest || skill?.reviewContractDigest),
+    } : {}),
     description: cleanText(skill?.description),
     activationPolicy: cleanId(skill?.activationPolicy || "agent_discretion"),
     deliveryPolicy: cleanText(skill?.deliveryPolicy),
@@ -207,9 +209,10 @@ function safeConfiguredFunctions(functions = []) {
 }
 
 function safeRuntimeInstructions(value = null) {
+  if (value?.contractVersion === "skill-runtime-instructions.v2") return safeRuntimeDocument(value, "instructions");
   if (!value || typeof value !== "object" || value.contractVersion !== "skill-runtime-instructions.v1") return null;
   const cleaned = cleanInstructionText(value.content);
-  const content = cleaned.slice(0, maxRuntimeInstructionChars);
+  const content = cleaned;
   if (!content) return null;
   return {
     contractVersion: value.contractVersion,
@@ -218,30 +221,28 @@ function safeRuntimeInstructions(value = null) {
     contentHash: cleanId(value.contentHash),
     sourceHash: cleanId(value.sourceHash),
     sectionHeadings: cleanList(value.sectionHeadings).slice(0, 16),
-    truncated: value.truncated === true || cleaned.length > maxRuntimeInstructionChars,
+    truncated: value.truncated === true,
   };
 }
 
 function safeRuntimeReferences(value = []) {
   if (!Array.isArray(value)) return [];
-  let remainingChars = maxRuntimeReferenceTotalChars;
   const references = [];
-  for (const reference of value.slice(0, maxRuntimeReferencesPerSkill)) {
+  for (const reference of value) {
+    if (reference?.contractVersion === "skill-runtime-reference.v2") { const safe = safeRuntimeDocument(reference, "reference"); if (safe) references.push(safe); continue; }
     if (!reference || typeof reference !== "object" || reference.contractVersion !== "skill-runtime-reference.v1") continue;
-    if (remainingChars <= 0) break;
     const cleaned = cleanInstructionText(reference.content);
-    const content = cleaned.slice(0, Math.min(maxRuntimeReferenceChars, remainingChars));
+    const content = cleaned;
     if (!content) continue;
-    remainingChars -= content.length;
     references.push({
       contractVersion: reference.contractVersion,
       source: cleanText(reference.source),
-      path: cleanId(reference.path),
+      path: String(reference.path || "").trim(),
       content,
       contentHash: cleanId(reference.contentHash),
       sourceHash: cleanId(reference.sourceHash),
       sectionHeadings: cleanList(reference.sectionHeadings).slice(0, 16),
-      truncated: reference.truncated === true || cleaned.length > content.length,
+      truncated: reference.truncated === true,
     });
   }
   return references;

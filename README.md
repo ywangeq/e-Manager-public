@@ -6,11 +6,11 @@ e-Manager 将数字员工、专业技能、业务系统连接和任务交付放�
 
 ## 安装与二次开发
 
-[下载 1.1](https://github.com/ywangeq/e-Manager-public/releases/tag/v1.1.0)：Center 本地启动包、Group Studio 3.x 桌面包（macOS Apple Silicon），以及免费文本摘要 Skill 示例。
+[下载 1.2](https://github.com/ywangeq/e-Manager-public/releases/tag/v1.2.0)：Center 本地启动包、Group Studio 3.x 桌面包（macOS Apple Silicon），以及免费文本摘要 Skill 示例。
 
-本次公开发行 **1.1 对应 Group Studio `3.0.0-beta.69`**。后续开发版本不会自动改变这次发行包；每次发布会单独记录对应版本、源码快照和文件校验值，见 [发行版本对应表](docs/release-versions.md)。
+本次公开发行 **1.2 对应 Group Studio `3.0.0-beta.96`**。后续开发版本不会自动改变这次发行包；每次发布会单独记录对应版本、源码快照和文件校验值，见 [发行版本对应表](docs/release-versions.md)。
 
-1.1 同步了已提交的平台更新：设备读取接口、任务续跑与确认恢复、个人任务和日历界面，以及运维任务展示。日历和邮件功能仍需用户自己的飞书授权、合规员工/Skill 配置及环境联调；公开版不附带业务资产，也不表示这些业务流程已验收。
+1.2 更新了飞书连接入口与官方 CLI 执行链、个人自动化、任务显示与恢复、登录进度和模型请求监控。账号关联不等于取得全部业务权限；飞书能力仍需用户身份、员工/Skill 配置及目标系统授权。企业认证和真实业务执行需要按自身环境联调。
 
 **Center 源码在本仓库。** 前端位于 `src/`，服务端位于 `server/`，Group Studio 位于 `desktop-channel-mvp/`。源码采用独立发布历史。
 
@@ -32,11 +32,11 @@ pnpm start
 
 ## 产品演示
 
-产品演示 · 4 分 08 秒
+产品演示 · 5 分 12 秒 · 1.2 更新
 
-https://github.com/user-attachments/assets/c45b4136-bea4-428c-9640-eca8a33b0366
+https://github.com/user-attachments/assets/98960b7e-163d-4559-9891-6ba46e070ee5
 
-演示展示管理中心、个人驾驶舱、系统连接、运维监控与 Group 协作。影片中的员工、账号、任务和数据为合成演示；流程关系以示意形式呈现，语音唤醒属于未来概念。实际可用能力以交付版本与部署配置为准。
+演示展示管理中心、个人驾驶舱、系统连接、运维监控与 Group 协作；新增 beta.96 的飞书连接、个人自动化、登录状态、任务恢复和模型请求监控片段。影片中的员工、账号、任务和数据为合成演示；流程关系以示意形式呈现，语音唤醒属于未来概念。实际可用能力以交付版本与部署配置为准。
 
 ## 各模块能为企业做什么
 

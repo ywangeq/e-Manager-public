@@ -37,7 +37,7 @@ export function createOpsIncidentHandlers({
   const configuredTenantScope = token(tenantScope, "tenantScope");
 
   async function handle(req, res, url) {
-    const isKnownRoute = url.pathname === "/api/ops/runtime-task-analytics" ||
+    const isKnownRoute = url.pathname === "/api/ops/model-request-analytics" || url.pathname === "/api/ops/runtime-task-analytics" ||
       url.pathname === "/api/ops/incidents" ||
       url.pathname === "/api/ops/incident-candidates" ||
       url.pathname === "/api/ops/runtime-task-summary" ||
@@ -57,6 +57,28 @@ export function createOpsIncidentHandlers({
         contractVersion: CONTRACT_VERSION,
       });
       return true;
+    }
+    if (req.method === "GET" && url.pathname === "/api/ops/model-request-analytics") {
+      let window, employeeId, windowMinutes;
+      try {
+        window = opsAnalyticsWindow({ days: url.searchParams.get("days") || 7, endDate: url.searchParams.get("endDate") || "" });
+        employeeId = optionalToken(url.searchParams.get("employeeId"), "employeeId");
+        windowMinutes = Number(url.searchParams.get("windowMinutes") || 5);
+        if (![5, 10].includes(windowMinutes)) throw new Error("invalid window");
+      } catch {
+        return sendJson(res, 400, { ok: false, error: "ops_analytics_filter_invalid" });
+      }
+      if (typeof runtimeTaskRepository.summarizeOpsModelRequestAnalytics !== "function") {
+        return sendJson(res, 503, { ok: false, error: "ops_analytics_unavailable" });
+      }
+      try {
+        return sendJson(res, 200, { ok: true, ...runtimeTaskRepository.summarizeOpsModelRequestAnalytics({
+          tenantScope: configuredTenantScope, days: window.days, endDate: window.endDate,
+          asOf: window.sourceAsOf, employeeId, windowMinutes,
+        }) });
+      } catch {
+        return sendJson(res, 503, { ok: false, error: "ops_analytics_unavailable" });
+      }
     }
     if (req.method === "GET" && url.pathname === "/api/ops/runtime-task-analytics") {
       let window;

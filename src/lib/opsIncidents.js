@@ -57,3 +57,10 @@ export function requestOpsRuntimeTaskAnalytics({ days = 7, endDate = "", employe
   if (employeeId) params.set("employeeId", employeeId);
   return opsRequest(`/api/ops/runtime-task-analytics?${params}`);
 }
+
+export function requestOpsModelRequestAnalytics({ days = 7, endDate = "", employeeId = "", windowMinutes = 5 } = {}) {
+  const params = new URLSearchParams({ days: String(days), windowMinutes: String(windowMinutes) });
+  if (endDate) params.set("endDate", endDate);
+  if (employeeId) params.set("employeeId", employeeId);
+  return opsRequest(`/api/ops/model-request-analytics?${params}`);
+}

@@ -2,7 +2,7 @@ import { Link2, Search, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { displaySkillStatus, displaySkillVersion, statusClass } from "../../lib/consoleCatalog";
 import { fetchSkillMountRequests, postSkillMountRequest } from "../../lib/controlPlane";
-import { employeeWithEffectiveMountedSkills } from "../../lib/digitalEmployeePackage";
+import { employeeWithEffectiveMountedSkills, unresolvedMountedSkillsForEmployee } from "../../lib/digitalEmployeePackage";
 import { SkillChips } from "../ConsolePrimitives";
 
 const filterOptions = [
@@ -101,7 +101,7 @@ function isRecommendedSkill(option, employee) {
   );
 }
 
-function buildOptions({ basicSkills = [], businessSkills = [], employee = {} }) {
+function buildOptions({ basicSkills = [], businessSkills = [], employee = {}, requests = [] }) {
   const mountedBasicIds = new Set(employee.basicSkillIds || []);
   const mountedBusinessIds = new Set(employee.businessSkillIds || []);
   const basic = basicSkills.map((skill) => ({
@@ -114,7 +114,7 @@ function buildOptions({ basicSkills = [], businessSkills = [], employee = {} }) 
     mounted: mountedBusinessIds.has(skill.id),
     skill,
   }));
-  return [...basic, ...business].map((option) => ({
+  return [...basic, ...business, ...unresolvedMountedSkillsForEmployee(employee, basicSkills, businessSkills, requests)].map((option) => ({
     ...option,
     key: skillKey(option.skill, option.kind),
     recommended: isRecommendedSkill(option, employee),
@@ -142,8 +142,8 @@ export default function EmployeeSkillMountPanel({
     [employee, requests],
   );
   const options = useMemo(
-    () => buildOptions({ basicSkills, businessSkills, employee: effectiveEmployee }),
-    [basicSkills, businessSkills, effectiveEmployee],
+    () => buildOptions({ basicSkills, businessSkills, employee: effectiveEmployee, requests }),
+    [basicSkills, businessSkills, effectiveEmployee, requests],
   );
   const mountedOptions = options.filter((option) => option.mounted);
   const candidateOptions = options.filter((option) => !option.mounted);
@@ -194,6 +194,7 @@ export default function EmployeeSkillMountPanel({
       action,
       employeeId: employee.id,
       skillId: option.skill.id,
+      skillKind: option.kind,
       reason: reason.trim() || `${actionLabel} ${employee.name} 的 ${option.skill.name} 能力。`,
       impactSummary: `${employee.name} 的运行依赖、输出契约和调用门禁会随该能力变更复核。`,
       rollbackPlan: action === "unmount"
@@ -279,7 +280,7 @@ export default function EmployeeSkillMountPanel({
       <div className="employee-skill-mount-summary">
         <span>
           <b>{mountedOptions.length}</b>
-          已启用
+          已挂载
         </span>
         <span>
           <b>{candidateOptions.length}</b>
@@ -308,7 +309,7 @@ export default function EmployeeSkillMountPanel({
                       <strong>{option.skill.name}</strong>
                       <span className="employee-skill-enabled">
                         <SkillSwitch checked />
-                        已启用
+                        {option.missing ? "不可调用" : "已启用"}
                       </span>
                     </div>
                     <div className="employee-skill-meta">

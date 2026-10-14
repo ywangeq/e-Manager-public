@@ -1,8 +1,6 @@
+import { safeRuntimeDocument } from "./skill-runtime-document.mjs";
 export const agentPreReviewBlockingStatuses = new Set(["failed", "blocked"]);
 export const agentPreReviewReadyStatuses = new Set(["completed", "completed_with_findings"]);
-const maxRuntimeInstructionChars = 64 * 1024;
-const maxRuntimeReferenceChars = 32 * 1024;
-const maxRuntimeReferencesPerSkill = 8;
 
 export function createSkillAgentPreReviewService({
   cleanList,
@@ -486,9 +484,10 @@ function buildReviewDraft(draft, risk, executionSummary = {}) {
 }
 
 function safeRuntimeInstructions(value = null) {
+  if (value?.contractVersion === "skill-runtime-instructions.v2") return safeRuntimeDocument(value, "instructions");
   if (!value || typeof value !== "object" || value.contractVersion !== "skill-runtime-instructions.v1") return null;
   const cleaned = cleanInstructionText(value.content);
-  const content = cleaned.slice(0, maxRuntimeInstructionChars);
+  const content = cleaned;
   if (!content) return null;
   return {
     contractVersion: value.contractVersion,
@@ -497,28 +496,28 @@ function safeRuntimeInstructions(value = null) {
     contentHash: cleanFallback(value.contentHash),
     sourceHash: cleanFallback(value.sourceHash),
     sectionHeadings: cleanArray(value.sectionHeadings).slice(0, 16),
-    truncated: value.truncated === true || cleaned.length > maxRuntimeInstructionChars,
+    truncated: value.truncated === true,
   };
 }
 
 function safeRuntimeReferences(value = []) {
   if (!Array.isArray(value)) return [];
   return value
-    .slice(0, maxRuntimeReferencesPerSkill)
     .map((reference) => {
+      if (reference?.contractVersion === "skill-runtime-reference.v2") return safeRuntimeDocument(reference, "reference");
       if (!reference || typeof reference !== "object" || reference.contractVersion !== "skill-runtime-reference.v1") return null;
       const cleaned = cleanInstructionText(reference.content);
-      const content = cleaned.slice(0, maxRuntimeReferenceChars);
+      const content = cleaned;
       if (!content) return null;
       return {
         contractVersion: reference.contractVersion,
         source: cleanFallback(reference.source),
-        path: cleanFallback(reference.path),
+        path: String(reference.path || "").trim(),
         content,
         contentHash: cleanFallback(reference.contentHash),
         sourceHash: cleanFallback(reference.sourceHash),
         sectionHeadings: cleanArray(reference.sectionHeadings).slice(0, 16),
-        truncated: reference.truncated === true || cleaned.length > maxRuntimeReferenceChars,
+        truncated: reference.truncated === true,
       };
     })
     .filter(Boolean);

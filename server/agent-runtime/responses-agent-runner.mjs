@@ -739,11 +739,18 @@ function createResponsesAgentRunner({
     const taskDeadlineAtMs = runtimeTask?.executionDeadlineAt ? Date.parse(runtimeTask.executionDeadlineAt) : null;
     return runProviderRequestWithRetry({
       operation: ({ attempt }) => providerRequestQueue.run(lease.providerRouteId, async () => {
+        if (runtimeEvidenceState?.requestCount >= MAX_RUNTIME_REQUEST_METRICS) {
+          throw runnerError("agent_request_count_limit");
+        }
         const requestStartedAt = Date.now();
         if (runtimeEvidenceState) {
           runtimeEvidenceState.requestCount += 1;
           runtimeEvidenceState.blockedReason = "";
           runtimeEvidenceState.providerDiagnostic = DEFAULT_PROVIDER_DIAGNOSTIC;
+          appendRuntimeRequestMetric(runtimeEvidenceState, {
+            startedAt: new Date(requestStartedAt).toISOString(), requestContext,
+            status: "started", sequence: runtimeEvidenceState.requestCount,
+          });
           await persistRuntimeEvidence(runtimeEvidenceState, "model_request_started", runtimeTask);
         }
         await beforeProviderAttempt?.();
@@ -758,6 +765,7 @@ function createResponsesAgentRunner({
           timeoutController.complete();
           if (runtimeEvidenceState) {
             appendRuntimeRequestMetric(runtimeEvidenceState, {
+              startedAt: new Date(requestStartedAt).toISOString(),
               requestContext,
               result,
               status: "received",
@@ -776,6 +784,7 @@ function createResponsesAgentRunner({
           attemptError.providerDiagnostic = { ...attemptError.providerDiagnostic, retryable: attemptError.retryable === true };
           if (runtimeEvidenceState) {
             appendRuntimeRequestMetric(runtimeEvidenceState, {
+              startedAt: new Date(requestStartedAt).toISOString(),
               requestContext,
               status: "failed",
               sequence: runtimeEvidenceState.requestCount,
@@ -1264,6 +1273,7 @@ function readResponsesOutputText(payload = {}) {
 }
 
 function appendRuntimeRequestMetric(state, {
+  startedAt,
   requestContext = null,
   result = null,
   status = "received",
@@ -1279,6 +1289,7 @@ function appendRuntimeRequestMetric(state, {
     result?.usage?.input_tokens_details?.cached_tokens ?? result?.usage?.cached_input_tokens,
   );
   const metric = {
+    startedAt,
     sequence,
     status,
     inputItemCount,
@@ -1289,7 +1300,8 @@ function appendRuntimeRequestMetric(state, {
     totalTokens: usage.totalTokens ?? null,
     durationMs: Math.max(0, Math.min(24 * 60 * 60 * 1000, Math.floor(Number(durationMs) || 0))),
   };
-  state.requestMetrics = [...(state.requestMetrics || []), metric].slice(-MAX_RUNTIME_REQUEST_METRICS);
+  const previous = (state.requestMetrics || []).filter((item) => item.sequence !== sequence);
+  state.requestMetrics = [...previous, metric].slice(-MAX_RUNTIME_REQUEST_METRICS);
 }
 
 function boundedInputCharacterCount(input) {

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { compileOpenApiOperations, openApiContractDigest, capabilityWritePolicyDigests } from "../agent-runtime/openapi-contract.mjs";
@@ -90,6 +91,26 @@ export function createToolAssetRepository({ databasePath, validateReferences, re
       return true;
     });
   }
+  // Source-reviewed additive operation groups only; no credentials, catalog
+  // replacement, binding grants, schema changes or administrator disablement reset.
+  function extendBuiltinOperations({ migrationId, toolId, expectedSource, group }) {
+    const marker = `builtin-operation-extension:${token(migrationId)}`;
+    if (!group || group.defaultEnabled !== false || group.risk !== "controlled_write" || !Array.isArray(group.operations) || !group.operations.length ||
+        group.operations.some(op => op.risk !== "controlled_write" || !op.id || !op.label)) throw failure("tool_asset_migration_invalid");
+    return transaction(() => {
+      if (db.prepare("SELECT id FROM tool_asset_meta WHERE id=?").get(marker)) return false;
+      const current = row(token(toolId)), asset = JSON.parse(current?.published_json || "null");
+      if (!current || current.draft_json || asset?.kind !== "builtin" || asset.catalog.source !== expectedSource || !Array.isArray(asset.catalog.operationGroups)) throw failure("tool_asset_seed_conflict");
+      const allIds = new Set(asset.catalog.operationGroups.flatMap(g => g.operations.map(op => op.id)));
+      if (asset.catalog.operationGroups.some(g => g.id === group.id) || new Set(group.operations.map(op => op.id)).size !== group.operations.length || group.operations.some(op => allIds.has(op.id))) throw failure("tool_asset_seed_conflict");
+      const updated = { ...asset, catalog: { ...asset.catalog, operationGroups: [...asset.catalog.operationGroups, group] } }, revision = current.revision + 1;
+      db.prepare("UPDATE tool_assets SET revision=?,published_json=?,published_revision=?,updated_at=? WHERE tool_id=?").run(revision, JSON.stringify(updated), revision, now(), toolId);
+      db.prepare("INSERT INTO tool_asset_versions VALUES(?,?,?)").run(toolId, revision, JSON.stringify(updated));
+      event(toolId, revision, "published", crypto.createHash("sha256").update(marker).digest("hex"));
+      db.prepare("INSERT INTO tool_asset_meta VALUES(?)").run(marker);
+      return true;
+    });
+  }
   function decide({ toolId, expectedVersion, decision, actorDigest }) {
     if (!["publish", "reject", "disable"].includes(decision)) throw failure("tool_asset_decision_invalid");
     return transaction(() => {
@@ -144,7 +165,7 @@ export function createToolAssetRepository({ databasePath, validateReferences, re
     return { ...asset, assetRevision: current.published_revision };
   }
   if (readOnly) return Object.freeze({ get, review, list, catalog, publishedAssets, resolvePublished, close: () => db.close() });
-  return Object.freeze({ seedBuiltins, addBuiltins, submit, decide, get, review, list, catalog, publishedAssets, resolvePublished, close: () => db.close() });
+  return Object.freeze({ seedBuiltins, addBuiltins, extendBuiltinOperations, submit, decide, get, review, list, catalog, publishedAssets, resolvePublished, close: () => db.close() });
 }
 function normalizeStoredAsset(asset) {
   const normalized = normalizeAsset(Object.fromEntries(FIELDS.map(key => [key, asset[key]])));

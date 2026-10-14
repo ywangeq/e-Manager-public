@@ -12,8 +12,9 @@ try {
   const store = () => createFeishuAssociationIntentStore({ filePath: file, centerOrigin: "https://synthetic.example.test" });
   let actor = { key: "synthetic-a", version: 1, identitySource: "fortress-sso-v3", feishuUnionId: "synthetic-union" };
   let mismatch = false, failure = false, gate = null;
+  let clock = Date.parse("2026-10-11T01:00:00Z");
   const calls = [];
-  const create = () => createDesktopFeishuCliConnection({ intentStore: store(), actorContext: () => actor,
+  const create = () => createDesktopFeishuCliConnection({ intentStore: store(), actorContext: () => actor, now: () => clock,
     readActor: async () => ({ ...actor }), isExpectedActor: (key, version) => key === actor.key && version === actor.version,
     run: async args => {
       calls.push(args);
@@ -38,6 +39,45 @@ try {
   await service.checkAll();
   assert.equal((await adapter.status()).state, "authenticated", "startup check restores only after CLI and current actor verification");
   service.clear();
+  // Exercise real association expiry through the background subsystem path.
+  // Other subsystems retain their normal cadence; no UI click or OAuth login.
+  const scheduled = [];
+  const nativeSetInterval = globalThis.setInterval, nativeClearInterval = globalThis.clearInterval;
+  let otherChecks = 0;
+  const background = createDesktopSubsystemConnections({ actorContext: () => actor, isExpectedActor: (key, version) => key === actor.key && version === actor.version,
+    adapters: new Map([["lark-cli-openapi", adapter], ["other", { credentialMode: "device_session_refresh", status: async () => ({state:"authenticated"}), check: async () => { otherChecks++; } }]]),
+    personalConnectionIds: ["lark-cli-openapi"] });
+  try {
+    globalThis.setInterval = (callback, ms) => { const timer = {callback,ms,active:true,unref(){}}; scheduled.push(timer); return timer; };
+    globalThis.clearInterval = timer => { timer.active = false; };
+    background.configure([{id:"synthetic-employee",name:"Synthetic",access:{selectable:true,callable:true},tools:[{id:"other",name:"Other",credentialMode:"device_session_refresh"}]}]);
+    const refresh = scheduled.find(timer => timer.ms === adapter.recheckIntervalMs);
+    assert.ok(refresh && refresh.ms < 60_000);
+    for (let index = 0; index < 4; index++) {
+      clock += refresh.ms;
+      refresh.callback();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal((await adapter.status()).state, "authenticated", "background verification maintains a fresh proof across the old expiry window");
+    }
+    assert.equal(otherChecks, 0, "a short-lived adapter must not increase other subsystem checks");
+    assert.equal(calls.some(args => args[0] === "config" || args[1] === "login" || args[1] === "logout"), false);
+    failure = true;
+    clock += refresh.ms; refresh.callback();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await adapter.status()).state, "unavailable", "network failures must not preserve a fake authenticated state");
+    assert.equal(store().has(actor.key), true);
+    failure = false;
+    clock += refresh.ms; refresh.callback();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await adapter.status()).state, "authenticated");
+    clock += 60_001;
+    assert.equal((await adapter.status()).state, "verification_required", "the security expiry is unchanged when no fresh check occurs");
+    background.clear();
+    assert.ok(scheduled.every(timer => !timer.active), "actor/catalog clear removes every background check");
+  } finally {
+    background.clear();
+    globalThis.setInterval = nativeSetInterval; globalThis.clearInterval = nativeClearInterval;
+  }
   adapter.clear();
   assert.equal((await adapter.status()).state, "verification_required", "ordinary logout/clear retains preference, not authentication");
   mismatch = true;

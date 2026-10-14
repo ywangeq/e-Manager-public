@@ -1,4 +1,5 @@
 import { isDesktopMyTaskActiveStatus } from "../../shared/desktop-my-tasks.mjs";
+import { cockpitRecordTime } from "./cockpitProgressPresentation.js";
 
 // Only explicit human review gates belong in the personal approval inbox.
 export function cockpitNeedsAttention(status) {
@@ -45,7 +46,25 @@ export function cockpitInteractionItems(interactions = [], now = Date.now()) {
       action:item.kind === "confirmation" ? "审核操作" : "回答问题",reason:item.kind === "confirmation" ? "本次操作等待你的确认" : item.requestKind === "clarification" ? "员工需要你补充信息" : "请补充业务参数"}));
 }
 
-export function cockpitAttention({ tasks = [], goals = [], automations = [], interactions = [] } = {}) {
+export function cockpitDeliveryItems({ notifications = [], automations = [], tasks = [] } = {}) {
+  const rules = new Map(automations.map(rule => [rule.automationId, rule]));
+  const seen = new Set();
+  return notifications.flatMap(notification => {
+    const rule = rules.get(notification.automationId);
+    const key = `delivery:${notification.automationId}:${notification.taskId}`;
+    if (!rule?.employeeId || !notification.taskId || notification.readAt || seen.has(key) || notification.output?.state !== "available") return [];
+    seen.add(key);
+    const task = tasks.find(item => item.id === notification.taskId && item.employeeId === rule.employeeId);
+    const source = tasks.find(item => item.id === rule.sourceTaskId && item.employeeId === rule.employeeId);
+    const item = { ...task, id: notification.taskId, employeeId: rule.employeeId, automationId: rule.automationId,
+      status: notification.status, deliveryCreatedAt: notification.createdAt,
+      taskTitle: task?.taskTitle || source?.taskTitle || "定时任务汇报" };
+    return [{ key, kind: "delivery", item, title: cockpitTaskTitle(item), status: notification.status,
+      action: "查看汇报", reason: "本次执行结果待你查看；已阅不代表业务成功" }];
+  });
+}
+
+export function cockpitAttention({ tasks = [], goals = [], automations = [], interactions = [], notifications = [] } = {}) {
   const groupActions = {
     draft: ["确认计划", "计划草案待采纳"],
     awaiting_acceptance: ["验收交付", "交付物已就绪，等待你验收"],
@@ -53,6 +72,7 @@ export function cockpitAttention({ tasks = [], goals = [], automations = [], int
   const groupTaskIds = new Set(cockpitGroupSteps(goals).map(({step}) => step.taskId).filter(Boolean));
   return [
     ...cockpitInteractionItems(interactions),
+    ...cockpitDeliveryItems({ notifications, automations, tasks }),
     ...goals.filter((goal) => groupActions[cockpitGoalStatus(goal)]).map((goal) => {
       const [action, reason] = groupActions[cockpitGoalStatus(goal)];
       return { key: `goal:${goal.goalId}`, kind: "goal", item: goal, title: goal.title || "Group 目标", action, reason };
@@ -63,13 +83,16 @@ export function cockpitAttention({ tasks = [], goals = [], automations = [], int
   ];
 }
 
-export function cockpitWorkItems({ tasks = [], goals = [], automations = [], interactions = [] } = {}) {
+export function cockpitWorkItems({ tasks = [], goals = [], automations = [], interactions = [], notifications = [] } = {}) {
   const groupTaskIds = new Set(cockpitGroupSteps(goals).map(({step}) => step.taskId).filter(Boolean));
+  const deliveries = cockpitDeliveryItems({ notifications, automations, tasks });
+  const deliveryTaskIds = new Set(deliveries.map(row => row.item.id));
   return [
     ...cockpitInteractionItems(interactions),
+    ...deliveries,
     ...automations.filter((item) => item.state === "attention_required").map((item) => ({ key: `automation:${item.automationId}`, kind: "automation", item, title: "定时任务需要关注", status: "attention_required" })),
     ...goals.map((goal) => ({ key: `goal:${goal.goalId}`, kind: "goal", item: goal, title: goal.title || "Group 目标", status: cockpitGoalStatus(goal) })),
-    ...tasks.filter((task) => !groupTaskIds.has(task.id) && task.sourceSystemId !== "group_studio" && task.taskType !== "group_step").map((task) => ({ key: `task:${task.id}`, kind: "task", item: task, title: cockpitTaskTitle(task), status: task.status })),
+    ...tasks.filter((task) => !deliveryTaskIds.has(task.id) && !groupTaskIds.has(task.id) && task.sourceSystemId !== "group_studio" && task.taskType !== "group_step").map((task) => ({ key: `task:${task.id}`, kind: "task", item: task, title: cockpitTaskTitle(task), status: task.status })),
   ];
 }
 
@@ -78,8 +101,19 @@ export function cockpitFilterItems(items, filter, query = "") {
   return items.filter((row) => {
     const matches = filter === "all" || (filter === "recent" ? ["completed", "accepted", "canceled", "failed", "timeout", "timed_out", "lost", "rejected"].includes(row.status)
       : filter === "queued" ? ["queued", "pending"].includes(row.status)
-      : filter === "attention" ? cockpitNeedsAttention(row.status)
+      : filter === "attention" ? row.kind === "delivery" || cockpitNeedsAttention(row.status)
       : isDesktopMyTaskActiveStatus(row.status) || ["planning", "starting"].includes(row.status));
     return matches && (!search || `${row.title} ${row.item.employeeName || ""}`.toLocaleLowerCase().includes(search));
   });
+}
+
+// The overview rail and full task page use the same verified source scope/order.
+export function cockpitLoadedWorkItems(myTasks = {}, sources = {}) {
+  return cockpitWorkItems({
+    tasks: myTasks.phase === "error" ? [] : myTasks.page?.tasks || [],
+    goals: sources.goalPhase === "ready" ? sources.goals : [],
+    automations: sources.automationPhase === "ready" ? sources.automations : [],
+    interactions: sources.interactionPhase === "ready" ? sources.interactions : [],
+    notifications: sources.automationPhase === "ready" ? sources.notifications : [],
+  }).sort((a, b) => (Date.parse(cockpitRecordTime(b)?.value) || 0) - (Date.parse(cockpitRecordTime(a)?.value) || 0));
 }

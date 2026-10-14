@@ -94,6 +94,29 @@ export function employeeWithEffectiveMountedSkills(employee = {}, requests = [])
   };
 }
 
+// Missing catalog entries remain mounted references, never executable assets.
+export function unresolvedMountedSkillsForEmployee(employee = {}, basicSkills = [], businessSkills = [], requests = []) {
+  const history = appliedSkillMountRequestsForEmployee(employee.id, requests);
+  return [
+    ["platform_basic_skill", employee.basicSkillIds, basicSkills],
+    ["business_skill", employee.businessSkillIds, businessSkills],
+  ].flatMap(([kind, ids, catalog]) => {
+    const known = new Set(catalog.map((skill) => skill.id));
+    return uniqueItems(ids).filter((id) => !known.has(id)).map((id) => {
+      const previous = history.filter((request) => request.skillId === id && request.skillKind === kind && request.action === "mount").at(-1);
+      return {
+        kind, mounted: true, missing: true,
+        skill: {
+          id, name: previous?.skillName || id, version: previous?.skillVersion || "",
+          skillApiId: previous?.skillApiId || "", sourceSkillId: previous?.sourceSkillId || "",
+          status: "目录记录缺失", runtimeEligibility: { allowed: false, reason: "skill_not_found" },
+          description: "挂载引用仍存在，但 Skill 目录记录缺失，当前不可调用。可关闭此引用；恢复能力须重新审核发布。",
+        },
+      };
+    });
+  });
+}
+
 export function employeePackageRootSkillIds(employee = {}) {
   return uniqueItems([
     ...cleanList(employee.basicSkillIds),

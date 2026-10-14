@@ -238,7 +238,7 @@ export function createCockpitParticleRenderer(count, coreCount, onContextChange 
       core.scale.set(radius / w * 2, radius / h * 2, 1);
       core.position.y = .06;
     },
-    render(screenX, screenY, depth, time, opacity, sceneRadius, supplement, orbitalColor, orbitalTreatment) {
+    render(screenX, screenY, depth, time, opacity, sceneRadius, supplement, orbitalColor, orbitalTreatment, fixedPointScale) {
       if (lost || dead) return null;
       for (let i = 0; i < count; i++) {
         coordinates[i * 3] = screenX[i] / width * 2 - 1;
@@ -291,7 +291,7 @@ export function createCockpitParticleRenderer(count, coreCount, onContextChange 
       renderer.setRenderTarget(coreReference); composite.render(renderer);
       material.uniforms.baseline.value = false;
       points.visible = true;
-      material.uniforms.orbitalPointScale.value = Math.min(1,(sceneRadius??Math.min(width*.39,height*.39))/202.8);
+      material.uniforms.orbitalPointScale.value = Number.isFinite(fixedPointScale) ? fixedPointScale : Math.min(1,(sceneRadius??Math.min(width*.39,height*.39))/202.8);
       extraPoints.visible = true;
       compositeMaterial.uniforms.coreReference.value = coreReference.texture;
       renderer.setRenderTarget(beauty); renderer.render(scene, camera);

@@ -40,6 +40,7 @@ function classifyFxiaokeTriggerWritebackError(error) {
     return new ClassifiedOperationEffectError({
       status: classified.status,
       safeResultCode: stableServiceCode(classified),
+      receiptPayload: classified.receiptPayload,
     });
   }
   if (error?.code === "crm_review_writeback_failed") {

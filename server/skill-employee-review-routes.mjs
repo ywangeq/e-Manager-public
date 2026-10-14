@@ -1,3 +1,4 @@
+import { safeRuntimeDocument, verifyRuntimeDocumentResources } from "./skill-runtime-document.mjs";
 import {
   agentPreReviewBlockingStatuses,
   agentPreReviewReadyStatuses,
@@ -18,8 +19,6 @@ import { randomUUID } from "node:crypto";
 import { taskBoundSkills } from "./skill-publication-task-bindings.mjs";
 import { createSkillHarnessRunner } from "./skill-harness-runner.mjs";
 
-const maxRuntimeReferenceChars = 32 * 1024;
-const maxRuntimeReferencesPerSkill = 8;
 
 export function createSkillEmployeeReviewHandlers({
   basicSkills = [],
@@ -90,19 +89,12 @@ export function createSkillEmployeeReviewHandlers({
   function listSkillEmployeeReviews(req, res, url) {
     const session = requirePermission(req, res, "quality-reviews:read");
     if (!session) return undefined;
-    const previousState = systemImportSnapshot();
     const status = cleanText(url.searchParams.get("status") || "");
     const jobId = cleanText(url.searchParams.get("jobId") || "");
     const skillId = cleanText(url.searchParams.get("skillId") || "");
     const pendingDrafts = skillReviewDrafts({ status, jobId, skillId });
     const pendingEmployeeDrafts = employeeReviewDrafts({ status, jobId });
     const completedEmployeeDrafts = completedEmployeeReviewDrafts({ status, jobId });
-    pendingDrafts.forEach((draft) => skillAgentPreReview.ensure(draft));
-    const persistResult = persistSystemImportState();
-    if (!persistResult.ok) {
-      restoreSystemImportSnapshot(previousState);
-      return systemImportStoreFailure(res, persistResult);
-    }
     const reviews = [...skillEmployeeReviews.values()]
       .filter((review) => !status || review.status === status)
       .filter((review) => !jobId || review.jobId === jobId)
@@ -211,8 +203,9 @@ export function createSkillEmployeeReviewHandlers({
   async function rerunSkillEmployeePreReview(req, res) {
     const session = requirePermission(req, res, "quality-reviews:edit");
     if (!session) return undefined;
-    const previousState = systemImportSnapshot();
     const input = await readJsonBody(req);
+    // Body reads may yield to another request; rollback must preserve its commit.
+    const previousState = systemImportSnapshot();
     const unsafeKeys = findUnsafePayloadKeys(input);
     if (unsafeKeys.length) return unsafePayload(res, unsafeKeys);
 
@@ -339,6 +332,10 @@ export function createSkillEmployeeReviewHandlers({
           nextGate: "当前 Skill 版本已变化；请基于当前版本重新创建更新草案。回滚必须走单独、显式的发布流程。",
         });
       }
+    }
+    if (decision === "approved") {
+      try { verifyRuntimeDocumentResources(draft); }
+      catch { return sendJson(res, 409, { ok: false, error: "skill_document_resources_unavailable" }); }
     }
     const reviewDraftSummary = summarizeSkillReviewDraft(job, kind, draft);
     const agentPreReview = skillAgentPreReview.ensure(reviewDraftSummary);
@@ -1585,8 +1582,9 @@ export function createSkillEmployeeReviewHandlers({
   }
 
   function safeRuntimeInstructions(value = null) {
+  if (value?.contractVersion === "skill-runtime-instructions.v2") return safeRuntimeDocument(value, "instructions");
     if (!value || typeof value !== "object" || value.contractVersion !== "skill-runtime-instructions.v1") return null;
-    const content = cleanInstructionText(value.content).slice(0, 64 * 1024);
+    const content = cleanInstructionText(value.content);
     if (!content) return null;
     return {
       contractVersion: value.contractVersion,
@@ -1602,21 +1600,21 @@ export function createSkillEmployeeReviewHandlers({
   function safeRuntimeReferences(value = []) {
     if (!Array.isArray(value)) return [];
     return value
-      .slice(0, maxRuntimeReferencesPerSkill)
       .map((reference) => {
+      if (reference?.contractVersion === "skill-runtime-reference.v2") return safeRuntimeDocument(reference, "reference");
         if (!reference || typeof reference !== "object" || reference.contractVersion !== "skill-runtime-reference.v1") return null;
         const cleaned = cleanInstructionText(reference.content);
-        const content = cleaned.slice(0, maxRuntimeReferenceChars);
+        const content = cleaned;
         if (!content) return null;
         return {
           contractVersion: reference.contractVersion,
           source: cleanText(reference.source),
-          path: cleanText(reference.path),
+          path: String(reference.path || "").trim(),
           content,
           contentHash: cleanText(reference.contentHash),
           sourceHash: cleanText(reference.sourceHash),
           sectionHeadings: cleanList(reference.sectionHeadings).slice(0, 16),
-          truncated: reference.truncated === true || cleaned.length > maxRuntimeReferenceChars,
+          truncated: reference.truncated === true,
         };
       })
       .filter(Boolean);

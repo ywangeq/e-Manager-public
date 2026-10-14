@@ -1,6 +1,6 @@
 {
   "name": "e-manager-local",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
     "@larksuiteoapi/node-sdk": "^1.70.0",
     "@vitejs/plugin-react": "^4.3.4",
     "cron-parser": "5.7.0",
+    "echarts": "6.1.0",
     "js-tiktoken": "1.0.21",
     "lucide-react": "^0.468.0",
     "mammoth": "^1.12.1",

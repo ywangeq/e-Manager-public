@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, CircleStop, ClipboardList, Cpu, Eye, MessageSquare, RefreshCw, Search, ShieldCheck, ThumbsUp, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { RUNTIME_EVIDENCE_NOT_PROJECTED, runtimeModelEvidenceCopy, sortRuntimeTasksLatestFirst } from "../../lib/runtimeTasks";
+import { RUNTIME_EVIDENCE_NOT_PROJECTED, runtimeModelEvidenceCopy, runtimeRecordedActivities, runtimePostExecutionBlock, runtimeActivityStatusLabel, sortRuntimeTasksLatestFirst } from "../../lib/runtimeTasks";
 import { useEmployeeRuntimeTasks } from "./EmployeeRuntimeTasksContext";
 
 const statusFilters = [
@@ -433,7 +433,7 @@ function TaskSummaryTab({ task }) {
     { label: "结果", value: task.resultLabel, tone: task.tone },
     { label: "用户反馈", value: task.feedbackLabel, tone: task.feedbackTone },
     { label: "闭环", value: task.closureLabel, tone: task.feedbackTone || task.tone },
-    { label: "未执行原因", value: task.notExecutedReason || "不适用", tone: task.notExecutedReason ? task.tone : "muted" },
+    { label: "执行说明", value: task.notExecutedReason || task.resultReason || "不适用", tone: task.notExecutedReason ? task.tone : "muted" },
     { label: "收到", value: task.receivedAtLabel },
     { label: "更新", value: task.updatedAtLabel },
   ];
@@ -731,6 +731,8 @@ function taskMonitorMetrics(tasks, page = null) {
 }
 
 function taskOutcome(task = {}) {
+  const postExecutionBlock = runtimePostExecutionBlock(task);
+  if (postExecutionBlock) return postExecutionBlock;
   const status = String(task.status || "received");
   const reason = humanizeReason(task.invocationCheck?.nextGate || task.nextGate || task.invocationCheck?.reason || "");
   if (status === "completed") {
@@ -891,6 +893,8 @@ function taskRuntimeEvidence(task = {}) {
   const requestCount = Number(evidence.requestCount);
   const toolCallCount = Number(evidence.toolCallCount);
   const toolCalls = Array.isArray(evidence.toolCalls) ? evidence.toolCalls : [];
+  const activities = runtimeRecordedActivities(task);
+  const activitySummaries = activities.map(item => `${item.displayName}：${runtimeActivityStatusLabel(item.status)}`);
   const usage = evidence.usage && typeof evidence.usage === "object" ? evidence.usage : {};
   const tokenParts = [
     usage.inputTokens !== null && usage.inputTokens !== undefined && Number.isFinite(Number(usage.inputTokens)) ? `输入 ${usage.inputTokens}` : "",
@@ -924,7 +928,7 @@ function taskRuntimeEvidence(task = {}) {
     adapterLabel,
     toolLabel,
     primarySummary,
-    processingLabel: processingSummaries.length ? processingSummaries.join("；") : "未记录工具/Skill 结果",
+    processingLabel: activitySummaries.length ? activitySummaries.join("；") : processingSummaries.length ? processingSummaries.join("；") : "未记录工具/Skill 结果",
     usageLabel: tokenParts.length ? tokenParts.join(" / ") : hasModelEvidence
       ? "Provider 未返回 token 用量"
       : RUNTIME_EVIDENCE_NOT_PROJECTED.usage,

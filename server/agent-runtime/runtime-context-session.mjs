@@ -138,6 +138,7 @@ async function assembleRuntimeConversationHistory({
       historyBudgetTokens: assembled.compactRequest?.historyBudgetTokens,
       policy: compactionPolicy,
       summarize: contextCompactor,
+      checkpoint: safeSource.checkpoint,
       transcriptEntries: safeSource.transcriptEntries,
     });
     if (compacted.status !== "compacted") {

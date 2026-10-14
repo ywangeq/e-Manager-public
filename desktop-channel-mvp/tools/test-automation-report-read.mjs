@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import vm from "node:vm";
+import { transformWithEsbuild } from "vite";
+const source = await fs.readFile(new URL("../src/hooks/useAutomationReportRead.js", import.meta.url), "utf8");
+const code = await transformWithEsbuild(source, "useAutomationReportRead.js", {loader:"js",format:"cjs"});
+let slot=0,refs=[],effects=[],pending=[];
+const react={useRef:value=>refs[slot++] ||= {current:value},useState:value=>{slot++;return [value,()=>{}];},
+  useEffect:(effect,deps)=>{const index=slot++;if(!effects[index] || deps.some((v,i)=>v!==effects[index].deps[i]))pending.push({index,effect,deps});}};
+const module={exports:{}};
+vm.runInNewContext(code.code,{module,exports:module.exports,require:()=>react,Promise,Set});
+let calls=[],receipts=[],fail=false,held=null;
+const api={personalAutomations:async request=>{calls.push(request);if(held)await held;return {ok:!fail};}};
+const render = async (ready,taskId="task-one") => {
+  slot=0;module.exports.useAutomationReportRead({desktopApi:api,automationId:"rule-one",taskId,ready,onRead:value=>receipts.push(value)});
+  for(const item of pending){effects[item.index]?.cleanup?.();effects[item.index]={deps:item.deps,cleanup:item.effect()};}pending=[];
+  await new Promise(r=>setImmediate(r));
+};
+await render(false);assert.equal(calls.length,0,"loading/error detail is not read");
+await render(true);assert.equal(calls.length,1);assert.equal(receipts.length,1);
+assert.equal(calls[0].action,"read");assert.equal(calls[0].input.taskId,"task-one");
+await render(true);await render(false);await render(true);assert.equal(calls.length,1,"successful report read is idempotent");
+fail=true;await render(true,"task-failed-read");assert.equal(receipts.length,1,"failed receipt cannot mark local notification read");
+await render(false,"task-failed-read");fail=false;await render(true,"task-failed-read");assert.equal(receipts.length,2,"reopening retries a failed read receipt");
+let release;held=new Promise(resolve=>release=resolve);
+await render(true,"task-inflight");await render(false,"task-inflight");await render(true,"task-inflight");
+const requestCount=calls.length;release();held=null;await new Promise(r=>setImmediate(r));
+assert.equal(calls.length,requestCount,"close/reopen shares the pending receipt");assert.equal(receipts.length,3,"late successful receipt updates the currently reopened report");
+const cockpit=await fs.readFile(new URL("../src/components/CockpitTaskWorkspace.jsx",import.meta.url),"utf8");
+const panel=await fs.readFile(new URL("../src/components/PersonalAutomationsPanel.jsx",import.meta.url),"utf8");
+assert(!cockpit.includes(">标记已阅<"));assert(!panel.includes(">标记已读<"));
+console.log("Actual report-read hook: ready-only acknowledgment, idempotence, failure/reopen and removed buttons passed");

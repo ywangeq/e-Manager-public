@@ -1,9 +1,10 @@
+import { createRuntimeDocument } from "./skill-runtime-document.mjs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
-import { readHarnessPackageFiles, saveHarnessArtifact } from "./skill-harness-artifact-store.mjs";
+import { extname, join, posix } from "node:path";
+import { readHarnessPackageFiles, saveHarnessArtifact, saveSkillResource } from "./skill-harness-artifact-store.mjs";
 import {
   createSkillRuntimeExecutionProfile,
 } from "./agent-runtime/skill-runtime-profile.mjs";
@@ -11,15 +12,11 @@ import {
 export const acceptedPackageExtensions = [".zip", ".tar", ".gz", ".tgz"];
 export const maxInlinePackageBytes = 10 * 1024 * 1024;
 
-const maxSkillFileBytes = 64 * 1024;
-const maxReferenceFileBytes = 64 * 1024;
 const maxSkillPackageManifestBytes = 16 * 1024;
 const maxRuntimeHarnessManifestBytes = 32 * 1024;
 const maxRuntimeHarnessEntrypointBytes = 256 * 1024;
 const maxSkillUnitsPerPackage = 50;
-const maxRuntimeInstructionChars = maxSkillFileBytes;
 const maxRuntimeInstructionSections = 16;
-const maxRuntimeReferenceChars = 32 * 1024;
 const maxRuntimeReferenceSections = 16;
 
 export function analyzePackageInput(input = {}, sourceRef = "") {
@@ -82,23 +79,26 @@ export function analyzePackageInput(input = {}, sourceRef = "") {
   try {
     writeFileSync(archivePath, buffer);
     const packageFiles = readHarnessPackageFiles(archivePath);
-    const entries = listPackageEntries(archivePath, extension);
+    const entries = Object.keys(packageFiles);
     result.packageEntries = entries.slice(0, 80);
     result.unpacked = true;
     result.summary.unpacked = true;
     const allSkillPaths = entries.filter((entry) => /(^|\/)SKILL\.md$/i.test(entry) && isSafeArchiveEntry(entry));
-    const skillPaths = allSkillPaths.slice(0, maxSkillUnitsPerPackage);
+    if (allSkillPaths.some(path => posix.basename(path) !== "SKILL.md")) throw new Error("skill_package_entry_case_invalid");
+    const skillPaths = selectPackageSkillEntrypoints(allSkillPaths);
     if (!skillPaths.length) {
       result.warnings.push("包内没有找到 SKILL.md，无法生成可评审 Skill 稿。");
       return result;
     }
-    if (allSkillPaths.length > maxSkillUnitsPerPackage) {
-      result.warnings.push(`包内 SKILL.md 数量 ${allSkillPaths.length} 超过当前 MVP 上限 ${maxSkillUnitsPerPackage}；只读取前 ${maxSkillUnitsPerPackage} 个。`);
+    if (skillPaths.length > maxSkillUnitsPerPackage) {
+      throw new Error("skill_package_unit_limit_exceeded");
     }
     result.skillUnits = skillPaths.map((skillPath) => {
-      const content = readArchiveText(archivePath, extension, skillPath, maxSkillFileBytes);
+      const skillBytes = Buffer.from(packageFiles[skillPath], "base64");
+      const content = skillBytes.toString("utf8");
+      if (content.includes("\0") || !Buffer.from(content).equals(skillBytes)) throw new Error("skill_document_not_utf8");
       const skillRoot = cleanArchiveEntry(skillPath).replace(/(^|\/)SKILL\.md$/i, "");
-      const skillPackageManifestPath = cleanArchiveEntry(`${skillRoot}/skill-package.json`);
+      const skillPackageManifestPath = posix.join(skillRoot, "skill-package.json");
       const skillPackageManifest = entries.includes(skillPackageManifestPath)
         ? parseSkillPackageManifest(readArchiveText(archivePath, extension, skillPackageManifestPath, maxSkillPackageManifestBytes))
         : null;
@@ -120,18 +120,26 @@ export function analyzePackageInput(input = {}, sourceRef = "") {
       const runtimeExecutionProfile = packageRuntimeExecutionProfile({ unit, runtimeHarnessIdentity });
       const runtimeHarnessArtifact = runtimeHarnessIdentity?.version
         ? saveHarnessArtifact({ files: packageFiles, skillRoot, identity: runtimeHarnessIdentity }) : null;
-      const referenceResources = unit.references.map((referencePath) => {
-        const referenceContent = readArchiveText(archivePath, extension, referencePath, maxReferenceFileBytes);
+      const prefix = skillRoot ? `${skillRoot}/` : "";
+      const resourceManifest = entries.filter(path => path.startsWith(prefix)).sort().map(path => {
+        const bytes = Buffer.from(packageFiles[path], "base64");
+        return { path, bytes: bytes.length, sha256: hashBytes(bytes), contentRef: saveSkillResource(bytes) };
+      });
+      unit.runtimeInstructions.resourceManifest = resourceManifest;
+      const references = packageDocumentClosure({ packageFiles, skillPath, content });
+      const referenceResources = references.map((referencePath) => {
+        const referenceBytes = Buffer.from(packageFiles[referencePath], "base64");
+        const referenceContent = referenceBytes.toString("utf8");
+        if (referenceContent.includes("\0") || !Buffer.from(referenceContent).equals(referenceBytes)) throw new Error("skill_document_reference_not_utf8");
+        const runtimeReference = immutableRuntimeReferenceFromSkillReference({ path: referencePath, content: referenceContent });
+        if (!runtimeReference) throw new Error("skill_document_reference_unavailable");
         return {
           manifest: {
             path: referencePath,
-            bytes: Math.min(Buffer.byteLength(referenceContent), maxReferenceFileBytes),
+            bytes: Buffer.byteLength(referenceContent),
             sha256: hashText(referenceContent),
           },
-          runtimeReference: runtimeReferenceFromSkillReference({
-            path: referencePath,
-            content: referenceContent,
-          }),
+          runtimeReference,
         };
       });
       const referenceManifest = referenceResources.map((resource) => resource.manifest);
@@ -140,6 +148,7 @@ export function analyzePackageInput(input = {}, sourceRef = "") {
         .filter(Boolean);
       return {
         ...unit,
+        references,
         runtimeHarnessIdentity,
         runtimeHarnessArtifact,
         runtimeExecutionProfile,
@@ -147,9 +156,10 @@ export function analyzePackageInput(input = {}, sourceRef = "") {
         runtimeReferences,
         readSummary: {
           ...unit.readSummary,
+          referenceCount: references.length,
           runtimeReferenceCount: runtimeReferences.length,
           runtimeReferenceBytes: runtimeReferences.reduce((sum, reference) => (
-            sum + Buffer.byteLength(reference.content || "", "utf8")
+            sum + (reference.contentRef?.bytes ?? Buffer.byteLength(reference.content || "", "utf8"))
           ), 0),
           runtimeReferenceTruncated: runtimeReferences.some((reference) => reference.truncated),
         },
@@ -164,6 +174,7 @@ export function analyzePackageInput(input = {}, sourceRef = "") {
             contentHash: reference.contentHash,
           })),
           references: referenceManifest,
+          resources: resourceManifest,
         })),
       };
     });
@@ -177,6 +188,10 @@ export function analyzePackageInput(input = {}, sourceRef = "") {
     }));
     return result;
   } catch (error) {
+    result.skillUnits = [];
+    result.manifestParsed = false;
+    result.summary.manifestParsed = false;
+    result.summary.skillUnitCount = 0;
     result.warnings.push(`包解析失败：${cleanText(error?.message || "unknown_error")}`);
     return result;
   } finally {
@@ -185,7 +200,7 @@ export function analyzePackageInput(input = {}, sourceRef = "") {
 }
 
 function readRuntimeHarnessIdentity({ archivePath, extension, entries, skillRoot, skillApiId }) {
-  const manifestPath = cleanArchiveEntry(`${skillRoot}/runtime-harness.json`);
+  const manifestPath = posix.join(skillRoot, "runtime-harness.json");
   if (!entries.includes(manifestPath)) return null;
   const manifestContent = readArchiveText(
     archivePath,
@@ -208,7 +223,7 @@ function readRuntimeHarnessIdentity({ archivePath, extension, entries, skillRoot
   ) {
     throw new Error("runtime_harness_manifest_invalid");
   }
-  const entrypointPath = cleanArchiveEntry(`${skillRoot}/${entrypoint}`);
+  const entrypointPath = posix.join(skillRoot, entrypoint);
   if (!entries.includes(entrypointPath) || !isSafeArchiveEntry(entrypointPath)) {
     throw new Error("runtime_harness_entrypoint_missing");
   }
@@ -272,25 +287,13 @@ export function packageIntakeBoundary(input = {}, sourceRef = "", packageAnalysi
   };
 }
 
-function listPackageEntries(archivePath, extension) {
-  const args = extension === ".zip"
-    ? ["-Z1", archivePath]
-    : ["-tf", archivePath];
-  const command = extension === ".zip" ? "unzip" : "tar";
-  return execFileSync(command, args, { encoding: "utf8", maxBuffer: 512 * 1024 })
-    .split(/\r?\n/)
-    .map((entry) => cleanArchiveEntry(entry))
-    .filter(Boolean)
-    .filter(isSafeArchiveEntry);
-}
-
 function readArchiveText(archivePath, extension, entryPath, maxBytes) {
   const command = extension === ".zip" ? "unzip" : "tar";
   const args = extension === ".zip"
     ? ["-p", archivePath, entryPath]
     : ["-xOf", archivePath, entryPath];
   const output = execFileSync(command, args, { encoding: "utf8", maxBuffer: maxBytes });
-  return output.slice(0, maxBytes);
+  return output;
 }
 
 function skillUnitFromSkillMarkdown({
@@ -330,12 +333,12 @@ function skillUnitFromSkillMarkdown({
     ...sectionList(content, ["workflow", "execution flow", "execution workflow", "operating procedure", "how to use", "工作流", "执行流程", "api 执行流程", "任务分流", "使用方式"]),
     ...sectionList(content, ["api capabilities", "api behavior", "通用 api 能力", "通用 API 能力"]),
   ]);
-  const runtimeInstructions = runtimeInstructionsFromSkillMarkdown(content);
+  const runtimeInstructions = immutableRuntimeInstructionsFromSkillMarkdown(content);
   const contentHash = hashSkillMarkdown(content);
   const promptMetadataAutoCompleted = !frontmatter.promptVersion && !frontmatter.promptHash;
   const promptHash = cleanText(frontmatter.promptHash || contentHash);
   const promptVersion = cleanText(frontmatter.promptVersion || `skill-md-${contentHash.replace(/^sha256:/, "").slice(0, 12)}`);
-  const references = linkedPackageReferences({ content, packageEntries, skillPath });
+  const references = [];
   return {
     skillId,
     skillApiId,
@@ -347,16 +350,18 @@ function skillUnitFromSkillMarkdown({
           sourceSkillId: skillPackageManifest.sourceSkillId,
           version: skillPackageManifest.version,
           ...(skillPackageManifest.executionMode ? { executionMode: skillPackageManifest.executionMode } : {}),
+          ...(skillPackageManifest.reviewContract ? {reviewContractSource:"skill_package_sidecar",reviewContractDigest:hashSkillMarkdown(JSON.stringify(skillPackageManifest.reviewContract))} : {}),
           path: skillPackageManifestPath,
         }
       : null,
     name,
     skillPath,
     manifestSummary: description,
-    declaredInputs: inputs,
-    declaredOutputs: outputs,
-    tools,
-    constraints,
+    declaredInputs: skillPackageManifest?.reviewContract?.declaredInputs ?? inputs,
+    declaredOutputs: skillPackageManifest?.reviewContract?.declaredOutputs ?? outputs,
+    tools: skillPackageManifest?.reviewContract?.tools ?? tools,
+    constraints: skillPackageManifest?.reviewContract?.constraints ?? constraints,
+    ...(skillPackageManifest?.reviewContract ? {reviewContractSource:"skill_package_sidecar",reviewContractDigest:hashSkillMarkdown(JSON.stringify(skillPackageManifest.reviewContract))} : {}),
     executionGuidance,
     runtimeInstructions,
     references,
@@ -368,9 +373,9 @@ function skillUnitFromSkillMarkdown({
     risk: /write|delete|approve|publish|写入|删除|审批|发布/i.test(content) ? "高" : "中",
     readSummary: {
       source: "package_skill_markdown",
-      contentReadBytes: Math.min(Buffer.byteLength(content), maxSkillFileBytes),
+      contentReadBytes: Buffer.byteLength(content),
       referenceCount: references.length,
-      runtimeInstructionBytes: Buffer.byteLength(runtimeInstructions.content || "", "utf8"),
+      runtimeInstructionBytes: runtimeInstructions.contentRef?.bytes ?? Buffer.byteLength(runtimeInstructions.content || "", "utf8"),
       runtimeInstructionTruncated: runtimeInstructions.truncated,
       runtimeReferenceCount: 0,
       rawContentStored: false,
@@ -395,12 +400,21 @@ function parseSkillPackageManifest(content = "") {
   }
   const executionMode = cleanText(manifest.executionMode || "");
   if (executionMode) createSkillRuntimeExecutionProfile(executionMode);
+  let reviewContract;
+  if (Object.hasOwn(manifest,"reviewContract")) {
+    const value = manifest.reviewContract, fields = ["declaredInputs","declaredOutputs","tools","constraints"];
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== fields.slice().sort().join(",") ||
+      !fields.every(field => Array.isArray(value[field]) && value[field].length > 0 && value[field].length <= 100 &&
+        value[field].every(item => typeof item === "string" && item.trim() === item && item.length > 0 && item.length <= 4000 && !/[\x00-\x1f]/.test(item)))) throw new Error("skill_package_review_contract_invalid");
+    reviewContract = structuredClone(value);
+  }
   return {
     contractVersion: manifest.contractVersion,
     skillApiId: cleanText(manifest.skillApiId),
     sourceSkillId: cleanText(manifest.sourceSkillId),
     version: cleanText(manifest.version || ""),
     executionMode,
+    ...(reviewContract ? {reviewContract} : {}),
     toolCompletionPolicies: Array.isArray(manifest.toolCompletionPolicies)
       ? structuredClone(manifest.toolCompletionPolicies)
       : [],
@@ -427,15 +441,74 @@ function isStableEntityId(value = "") {
   return /^[a-z0-9][a-z0-9._:-]{0,159}$/i.test(String(value || "").trim());
 }
 
-function linkedPackageReferences({ content = "", packageEntries = [], skillPath = "" } = {}) {
-  const skillRoot = cleanArchiveEntry(skillPath).replace(/(^|\/)SKILL\.md$/i, "");
-  const entries = new Set(packageEntries.map(cleanArchiveEntry));
-  const targets = [...String(content).matchAll(/\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)]
-    .map((match) => match[1].replace(/^<|>$/g, "").split(/[?#]/, 1)[0])
-    .filter((target) => /^references\/[^/].*\.md$/i.test(target) && isSafeArchiveEntry(target))
-    .map((target) => cleanArchiveEntry(`${skillRoot}/${target}`))
-    .filter((target) => entries.has(target));
-  return uniqueCleanList(targets);
+// Reviewed, inert package documents only. A document dependency grants no
+// executable Skill/Tool permission. The archive reader owns total byte/file limits.
+export function packageDocumentClosure({ content = "", packageFiles = {}, skillPath = "" } = {}) {
+  const visited = new Set([skillPath]);
+  const queue = [[skillPath, content]];
+  const references = [];
+  const textFile = /\.(?:md|txt|json|ya?ml|toml|html|csv|py|sh|mjs|js)$/i;
+  const include = resolved => {
+    if (visited.has(resolved)) return;
+    visited.add(resolved);
+    const bytes = Buffer.from(packageFiles[resolved], "base64");
+    const text = bytes.toString("utf8");
+    if (text.includes("\0") || !Buffer.from(text).equals(bytes)) throw new Error("skill_document_reference_not_utf8");
+    references.push(resolved);
+    if (/\.md$/i.test(resolved)) queue.push([resolved, text]);
+  };
+  for (let index = 0; index < queue.length; index++) {
+    const [documentPath, body] = queue[index];
+    let ownerRoot = posix.dirname(documentPath);
+    while (ownerRoot !== "." && !Object.hasOwn(packageFiles, `${ownerRoot}/SKILL.md`)) ownerRoot = posix.dirname(ownerRoot);
+    if (posix.basename(documentPath) === "SKILL.md") {
+      const directory = posix.dirname(documentPath);
+      const prefix = directory === "." ? "" : `${directory}/`;
+      for (const path of Object.keys(packageFiles).sort()) {
+        if (!path.startsWith(prefix)) continue;
+        const bytes = Buffer.from(packageFiles[path], "base64"), text = bytes.toString("utf8");
+        // Preserve binaries in resourceManifest without injecting them as text.
+        const readable = !text.includes("\0") && Buffer.from(text).equals(bytes);
+        if (!readable && textFile.test(path)) throw new Error("skill_document_reference_not_utf8");
+        if (readable) include(path);
+      }
+    }
+    const linkPattern = /\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+    const links = [...body.matchAll(linkPattern)].map(match => match[1]);
+    // Link labels and command/output examples are not additional dependencies.
+    const codePaths = [...body.replace(linkPattern, "").matchAll(/`([^`\n]+)`/g)].map(match => match[1])
+      .filter(target => /^(?:\.\.?\/|references\/|scripts\/|assets\/|supporting\/|SKILL\.md$)/.test(target));
+    for (const [candidate, base, required] of [...links.map(value => [value, posix.dirname(documentPath), true]),
+      ...codePaths.map(value => [value, /^(?:references|scripts|assets|supporting)\//.test(value) || value === "SKILL.md" ? ownerRoot : posix.dirname(documentPath), false])]) {
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(candidate)) continue;
+      let target;
+      try { target = decodeURIComponent(candidate.replace(/^<|>$/g, "").split(/[?#]/, 1)[0]); }
+      catch { throw new Error("skill_document_reference_invalid"); }
+      if (!textFile.test(target) || /[\s$<>*{}]/.test(target)) continue;
+      if (target.startsWith("/") || /[\\\x00-\x1f]/.test(target)) throw new Error("skill_document_reference_outside_package");
+      const resolved = posix.normalize(posix.join(base, target));
+      if (resolved === ".." || resolved.startsWith("../")) throw new Error("skill_document_reference_outside_package");
+      if (!Object.hasOwn(packageFiles, resolved)) {
+        if (required) throw new Error(`skill_document_reference_missing:${resolved}`);
+        continue;
+      }
+      include(resolved);
+    }
+  }
+  return references;
+}
+
+// A selected Skill directory owns its nested resources. Embedded SKILL.md
+// documents are resources, not additional assets to publish or mount.
+export function selectPackageSkillEntrypoints(paths) {
+  const roots = new Set();
+  for (const path of paths) {
+    const root = posix.dirname(path);
+    if (roots.has(root)) throw new Error("skill_package_entry_ambiguous");
+    roots.add(root);
+  }
+  return paths.filter(path => !paths.some(parent => parent !== path &&
+    (posix.dirname(parent) === "." || path.startsWith(`${posix.dirname(parent)}/`))));
 }
 
 function hashSkillMarkdown(content = "") {
@@ -500,6 +573,23 @@ function paragraphAfterHeading(content = "") {
     .filter((line) => line.trim() && !line.startsWith("---") && !line.startsWith("#") && !/^[A-Za-z0-9_-]+:\s*/.test(line))[0] || "");
 }
 
+function immutableRuntimeInstructionsFromSkillMarkdown(content = "") {
+  return createRuntimeDocument({ kind: "instructions", content, source: "skill_markdown_reviewed_original",
+    sectionHeadings: markdownHeadings(content).slice(0, maxRuntimeInstructionSections) });
+}
+
+function immutableRuntimeReferenceFromSkillReference({ path = "", content = "" } = {}) {
+  const normalizedPath = cleanArchiveEntry(path);
+  if (!normalizedPath) return null;
+  return createRuntimeDocument({ kind: "reference", path: normalizedPath, content,
+    source: "skill_package_original_resource", sectionHeadings: markdownHeadings(content).slice(0, maxRuntimeReferenceSections) });
+}
+
+function hashBytes(bytes) {
+  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+// Retained only for the existing explicit legacy repair utility; new imports use immutable documents.
 export function runtimeInstructionsFromSkillMarkdown(content = "") {
   const body = stripFrontmatter(content);
   const instructions = cleanInstructionText(body);
@@ -507,11 +597,11 @@ export function runtimeInstructionsFromSkillMarkdown(content = "") {
   return {
     contractVersion: "skill-runtime-instructions.v1",
     source: "skill_markdown_reviewed_instruction_body",
-    content: instructions.slice(0, maxRuntimeInstructionChars),
+    content: instructions,
     contentHash: hashText(instructions),
     sourceHash: hashText(body),
     sectionHeadings: headings.slice(0, maxRuntimeInstructionSections),
-    truncated: instructions.length > maxRuntimeInstructionChars,
+    truncated: false,
   };
 }
 
@@ -523,11 +613,11 @@ export function runtimeReferenceFromSkillReference({ path = "", content = "" } =
     contractVersion: "skill-runtime-reference.v1",
     source: "skill_package_reference_markdown",
     path: normalizedPath,
-    content: instructions.slice(0, maxRuntimeReferenceChars),
+    content: instructions,
     contentHash: hashText(instructions),
     sourceHash: hashText(content),
     sectionHeadings: markdownHeadings(content).slice(0, maxRuntimeReferenceSections),
-    truncated: instructions.length > maxRuntimeReferenceChars,
+    truncated: false,
   };
 }
 

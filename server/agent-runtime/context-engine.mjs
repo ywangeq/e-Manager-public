@@ -89,8 +89,10 @@ function createContextEngine({ estimators = {} } = {}) {
     };
   }
 
-  async function compact({ policy, summarize, transcriptEntries = [] } = {}) {
-    const groups = groupTranscriptEntries(transcriptEntries);
+  async function compact({ policy, summarize, transcriptEntries = [], checkpoint = null } = {}) {
+    const coveredThrough = checkpoint?.contractVersion === "compaction-checkpoint.v1" ? Number(checkpoint.coveredThroughSeq || 0) : 0;
+    const groups = groupTranscriptEntries(transcriptEntries).filter(group => Math.max(...group.entries.map(entry => entry.seq)) > coveredThrough);
+    if (groups.some(group => Math.min(...group.entries.map(entry => entry.seq)) <= coveredThrough)) return degraded("context_checkpoint_group_boundary_invalid", null);
     const retainTailGroups = normalizeCompactionPolicy(policy).retainTailGroups;
     if (groups.length <= retainTailGroups) return degraded("context_compaction_tail_not_reached", null);
     const coveredGroups = groups.slice(0, groups.length - retainTailGroups);
@@ -103,11 +105,13 @@ function createContextEngine({ estimators = {} } = {}) {
       product = await summarize({
         contractVersion: "context-compaction-source.v1",
         entries: structuredClone(coveredEntries),
+        ...(coveredThrough ? {previousSummary:String(checkpoint.summary || "")} : {}),
         coveredFromSeq: coveredEntries[0].seq,
         coveredThroughSeq: coveredEntries.at(-1).seq,
       });
-    } catch {
-      return degraded("context_compaction_failed", null);
+    } catch (error) {
+      const safeCodes = ["context_compaction_input_over_budget", "context_compaction_group_over_budget", "context_compaction_summary_empty", "context_compaction_provider_failed", "context_token_estimate_invalid", "agent_turn_canceled"];
+      return degraded(safeCodes.includes(error?.code) ? error.code : "context_compaction_failed", null);
     }
     const summary = String(product?.summary || "").trim();
     if (!summary) return degraded("context_compaction_empty", null);

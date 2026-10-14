@@ -7,6 +7,8 @@ import {
   managedSandboxToolAuthorizationContract,
 } from "./managed-sandbox-execution-v1.mjs";
 
+import { normalizeArtifactRef } from "./artifact-ref-contract-v1.mjs";
+
 const TOOL_NAME = "managed_sandbox__execute";
 const MAX_COMMAND_LENGTH = 12_000;
 const DEVICE_SESSION_ID = /^dws_[a-f0-9]{32}$/;
@@ -73,11 +75,12 @@ function createManagedSandboxExecToolExecutor({
       status: "completed",
       toolId: MANAGED_SANDBOX_TOOL_ID,
       summary: "当前 Desktop 的受管 Sandbox 操作已完成。",
+      artifacts: safeArtifacts(prepared?.artifacts, context.runtimeTask.taskId || context.runtimeTask.id, employee.id),
     });
   }
 
   return Object.freeze({
-    agentResultFor: safeAgentResult,
+    agentResultFor: result=>safeAgentResult(result, context?.runtimeTask.taskId || context?.runtimeTask.id, employee.id),
     execute,
     runtimeStatus: () => available
       ? Object.freeze({ toolId: MANAGED_SANDBOX_TOOL_ID, status: "available", writeback: "none" })
@@ -95,7 +98,7 @@ function createManagedSandboxExecToolExecutor({
     toolDefinitions: () => available ? [Object.freeze({
       type: "function",
       name: TOOL_NAME,
-      description: "在当前任务的 Desktop Device workspace 中准备一次受管 Sandbox 操作。该 workspace 与 Center Agent workspace 隔离：input/ 仅含用户为本任务授权的原始材料，work/、output/、tmp/ 保留同一任务先前 Sandbox 操作创建的文件；Center workspace Tool 创建的文件不会自动出现。命令从 Device workspace 根目录执行，所需脚本须由命令在该 workspace 内创建或以内联方式运行，交付文件应写入 output/。命令、路径、环境变量和原始输出不会进入界面或安全活动记录。",
+      description: "在当前任务的 Desktop Device workspace 中执行一次受管 Sandbox 操作，等待真实执行终态。成功结果的 artifacts 为当前任务已入库文件引用；null表示产物目录未核验，空数组表示没有可交付文件，不得把操作完成推断为具体文件交付。该 workspace 与 Center Agent workspace 隔离：input/ 仅含用户为本任务授权的原始材料，work/、output/、tmp/ 保留同一任务先前 Sandbox 操作创建的文件；Center workspace Tool 创建的文件不会自动出现。命令从 Device workspace 根目录执行，所需脚本须由命令在该 workspace 内创建或以内联方式运行，交付文件应写入 output/。命令、路径、环境变量和原始输出不会进入界面或安全活动记录。",
       strict: true,
       parameters: Object.freeze({
         type: "object",
@@ -230,10 +233,19 @@ function safePrepareReason(value) {
     : "sandbox_dispatch_unavailable";
 }
 
-function safeAgentResult(result = {}) {
-  return result?.ok === true
-    ? Object.freeze({ ok: true, status: "completed", toolId: MANAGED_SANDBOX_TOOL_ID, summary: "已准备当前 Desktop 的受管 Sandbox 操作。" })
+function safeAgentResult(result = {}, taskId, employeeId) {
+  return result?.ok === true && result.status === "completed"
+    ? Object.freeze({ ok: true, status: "completed", toolId: MANAGED_SANDBOX_TOOL_ID, summary: "当前 Desktop 的受管 Sandbox 操作已完成。", artifacts: safeArtifacts(result.artifacts, taskId, employeeId) })
     : Object.freeze({ ok: false, status: "blocked", toolId: MANAGED_SANDBOX_TOOL_ID, error: String(result?.error || "sandbox_dispatch_unavailable").slice(0, 120) });
+}
+
+function safeArtifacts(value, taskId, employeeId) {
+  try {
+    if(!Array.isArray(value))return null;
+    const refs=value.map(normalizeArtifactRef);
+    if(refs.some(ref=>ref.taskId!==taskId || ref.employeeId!==employeeId))return null;
+    return Object.freeze(refs);
+  } catch {return null;}
 }
 
 export {

@@ -13,21 +13,26 @@ const react = {
   useRef(initial) { const n = index++; if (!(n in slots)) slots[n] = { current: initial }; return slots[n]; },
   useEffect(fn) { effects.push(fn); },
 };
-const jsx = (type, props) => ({ type, props });
-const sandbox = { module: { exports: {} }, Date, window: { setInterval: () => 1, clearInterval() {} }, document: { visibilityState: "visible" }, require(name) {
+const jsx = (type, props) => typeof type === "function" ? type(props) : ({ type, props });
+const sandbox = { module: { exports: {} }, Date, crypto:{randomUUID:()=>"11111111-1111-4111-8111-111111111111"}, window: { setInterval: () => 1, clearInterval() {} }, document: { visibilityState: "visible" }, require(name) {
   if (name === "../lib/automationCalendar.js") return { sortedAutomations, automationNextLabel, automationTaskTitle };
   if (name === "react") return react;
+  if (name === "../hooks/useAutomationReportRead.js") return { useAutomationReportRead: () => "" };
   if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
   if (name === "@phosphor-icons/react") return new Proxy({}, { get: (_, key) => key });
   if (name === "../lib/workbenchAutomationScope.js") return { matchesWorkbenchAutomation };
   if (name === "./AutomationCalendar.jsx") return { AutomationCalendar: "Calendar" };
+  if (name === "./AutomationTaskHeader.jsx") return { AutomationTaskHeader:props=>jsx("header",{children:[props.status,props.actions]}) };
+  if (name === "./AutomationScheduleSettings.jsx") return { AutomationScheduleSettings:"Settings" };
+  if (name === "./AutomationSettingsDialog.jsx") return { AutomationSettingsDialog:"Dialog" };
+  if (name === "./LocalCalendarTask.jsx") return { LocalCalendarTask:"LocalCalendar" };
   throw new Error(name);
 } };
 vm.runInNewContext(code, sandbox);
 const rules = [{ automationId: "selected", sourceTaskId: "task-a", lastTaskId: "run-a", employeeId: "worker", state: "active", runCount: 1, maxRuns: 3, intervalSeconds: 120, expiresAt: "2026-10-09T00:00:00Z" }, { automationId: "other", sourceTaskId: "task-b", lastTaskId: "run-b", employeeId: "worker", state: "active", runCount: 1, maxRuns: 3, intervalSeconds: 120, expiresAt: "2026-10-09T00:00:00Z" }];
 const desktopApi = { async personalAutomations(request) {
   calls.push(request);
-  if (request.action === "list") return { ok: true, automations: rules, notifications: [{ automationId: "selected", taskId: "selected-run", status: "failed" }, { automationId: "other", taskId: "other-run", status: "completed" }] };
+  if (request.action === "list") return { ok: true, automations: rules, notifications: [{ automationId: "selected", taskId: "selected-run", status: "failed" }, { automationId: "other", taskId: "other-run", status: "completed", output:{state:"available",textAvailable:true,artifactCount:0} }] };
   if (request.action === "detail") {
     const result = { ok: true, automation: rules.find(rule => rule.automationId === request.automationId), runs: [{ taskId: "selected-run", scheduledFor: "2026-10-08T01:00:00Z", status: runStatus }] };
     if (calls.filter(call => call.action === "detail").length === 1) return new Promise(resolve => { lateDetail = () => resolve({ ...result, runs: [{ ...result.runs[0], status: "obsolete-run" }] }); });
@@ -43,7 +48,7 @@ const cleanups = effects.map(fn => fn()).filter(fn => typeof fn === "function");
 await new Promise(setImmediate);
 let tree = render();
 let text = nodes(tree).filter(item => typeof item === "string").join(" ");
-assert.ok(text.includes("执行失败"));
+assert.ok(!text.includes("执行失败"), 'a failed notification without a verified output is not an actionable report');
 assert.ok(!text.includes("执行完成"));
 assert.equal(nodes(tree).filter(item => item.type === "article").length, 1);
 assert.equal(nodes(tree).some(item => item.type === "Calendar"), false);
@@ -88,7 +93,7 @@ props.selectedOnly = false;
 props.workbenchScope = {employeeIds:["worker"],taskIds:["task-a"],employeeNames:{worker:"测试员工"}};
 text = nodes(render()).filter(item => typeof item === "string").join(" ");
 assert.equal(nodes(render()).filter(item => item.type === "article").length, 1, "same employee unrelated task rules stay hidden");
-assert.ok(text.includes("执行失败") && !text.includes("执行完成"));
+assert.ok(!text.includes("执行失败") && !text.includes("执行完成"), "unverified notification results stay out of report delivery");
 assert.ok(!text.includes("周历") && !text.includes("列表"));
 props.workbenchScope = {...props.workbenchScope,taskIds:["run-a"]};
 assert.equal(nodes(render()).filter(item => item.type === "article").length, 1, "exact canonical latest run links back to its rule");
@@ -138,3 +143,24 @@ slots = []; props.initialAutomations = [];
 tree = render();
 assert.ok(nodes(tree).includes("还没有个人定时任务。"), "known empty list is loaded");
 console.log("Cockpit schedule snapshot prevents reentry loading and retains failed-refresh rows safely");
+{
+ slots=[];let uuid=0,fail=true;const requests=[];
+ sandbox.crypto.randomUUID=()=>`11111111-1111-4111-8111-${String(++uuid).padStart(12,"0")}`;
+ props.initialAutomations=[{...rules[0],dispatchOwner:"device",manualExecutionAvailable:true,revision:1,state:"paused"}];
+ props.desktopApi={async personalAutomations(request){
+  if(request.action==="runOnce"){requests.push(request);return fail?{ok:false,status:"personal_automation_unavailable"}:{ok:true,task:{id:"manual-task"}};}
+  return {ok:true,automations:props.initialAutomations,notifications:[]};
+ }};
+ let button=nodes(render()).find(n=>n.type==="button" && n.props.children==="立即执行一次");
+ assert.ok(button && !button.props.disabled,"paused local rule still permits a deliberate manual run");
+ button.props.onClick();await new Promise(setImmediate);
+ const refresh=nodes(render()).find(n=>n.type==="button" && n.props["aria-label"]==="刷新定时任务");
+ await refresh.props.onClick();fail=false;
+ nodes(render()).find(n=>n.type==="button" && n.props.children==="立即执行一次").props.onClick();await new Promise(setImmediate);
+ assert.equal(requests[1].input.requestId,requests[0].input.requestId,"uncertain submission retries the same request rather than duplicating work");
+ assert.equal(requests[1].input.expectedRevision,1);
+ nodes(render()).find(n=>n.type==="button" && n.props.children==="立即执行一次").props.onClick();await new Promise(setImmediate);
+ assert.notEqual(requests[2].input.requestId,requests[1].input.requestId,"a later deliberate click creates an independent manual request");
+ assert.equal(requests.every(request=>Object.keys(request.input).sort().join(",")==="expectedRevision,requestId"),true);
+}
+console.log("Manual local automation button permits paused runs and preserves uncertain-request idempotency");

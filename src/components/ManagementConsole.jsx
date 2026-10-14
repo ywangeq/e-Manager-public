@@ -1,3 +1,4 @@
+import { useGovernedCatalog } from "../lib/useGovernedCatalog";
 import { useToolAssetCatalog } from "../lib/useToolAssetCatalog";
 import {
   BrainCircuit,
@@ -232,9 +233,15 @@ export default function ManagementConsole({ session, onLogout }) {
     qualityEvents: [],
     status: "loading",
   });
-  const [digitalEmployeeCatalog, setDigitalEmployeeCatalog] = useState(digitalEmployees);
-  const [basicSkillCatalog, setBasicSkillCatalog] = useState(catalogBasicSkills);
-  const [businessSkillCatalog, setBusinessSkillCatalog] = useState(catalogBusinessSkills);
+  const employeeCatalog = useGovernedCatalog(session, "/api/digital-employees", "digitalEmployees");
+  const enterpriseSkillCatalog = useGovernedCatalog(session, "/api/basic-skills", "basicSkills");
+  const businessCatalog = useGovernedCatalog(session, "/api/business-skills", "businessSkills");
+  const digitalEmployeeCatalog = employeeCatalog.items;
+  const basicSkillCatalog = enterpriseSkillCatalog.items;
+  const businessSkillCatalog = businessCatalog.items;
+  const refreshDigitalEmployeeCatalog = employeeCatalog.refresh;
+  const refreshBasicSkillCatalog = enterpriseSkillCatalog.refresh;
+  const refreshBusinessSkillCatalog = businessCatalog.refresh;
   const [runtimeEvidenceByEmployeeId, setRuntimeEvidenceByEmployeeId] = useState({});
   const consoleShellRef = useRef(null);
   const normalizedQuery = query.trim().toLowerCase();
@@ -361,52 +368,19 @@ export default function ManagementConsole({ session, onLogout }) {
     }
   }, [updateSkillReviewSummary]);
 
-  const refreshDigitalEmployeeCatalog = useCallback(async () => {
-    try {
-      const response = await fetch("/api/digital-employees", { credentials: "include" });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) throw new Error(data.error || "数字员工目录读取失败");
-      setDigitalEmployeeCatalog(Array.isArray(data.digitalEmployees) ? data.digitalEmployees : digitalEmployees);
-    } catch {
-      setDigitalEmployeeCatalog(digitalEmployees);
-    }
-  }, []);
-
-  const refreshBasicSkillCatalog = useCallback(async () => {
-    try {
-      const response = await fetch("/api/basic-skills", { credentials: "include" });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) throw new Error(data.error || "企业技能目录读取失败");
-      setBasicSkillCatalog(Array.isArray(data.basicSkills) ? data.basicSkills : catalogBasicSkills);
-    } catch {
-      setBasicSkillCatalog(catalogBasicSkills);
-    }
-  }, []);
-
   const applyModelBinding = useCallback(async (employeeId, binding) => {
     const result = await applyDigitalEmployeeRuntimeConfig(employeeId, binding);
     if (result.status === "applied" && result.digitalEmployee) {
-      setDigitalEmployeeCatalog((current) => current.map((item) => (item.id === employeeId ? result.digitalEmployee : item)));
+      await refreshDigitalEmployeeCatalog();
     }
     return result;
-  }, []);
+  }, [refreshDigitalEmployeeCatalog]);
 
   const applyEmployeeLifecycle = useCallback(async (employeeId, enabled) => {
     const employee = await applyDigitalEmployeeLifecycle(employeeId, enabled);
-    setDigitalEmployeeCatalog((current) => current.map((item) => (item.id === employeeId ? employee : item)));
+    await refreshDigitalEmployeeCatalog();
     return employee;
-  }, []);
-
-  const refreshBusinessSkillCatalog = useCallback(async () => {
-    try {
-      const response = await fetch("/api/business-skills", { credentials: "include" });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) throw new Error(data.error || "专项业务技能目录读取失败");
-      setBusinessSkillCatalog(Array.isArray(data.businessSkills) ? data.businessSkills : catalogBusinessSkills);
-    } catch {
-      setBusinessSkillCatalog(catalogBusinessSkills);
-    }
-  }, []);
+  }, [refreshDigitalEmployeeCatalog]);
 
   const refreshControlPlaneState = useCallback(async () => {
     setControlPlaneState((current) => ({ ...current, status: "loading", error: "" }));
@@ -441,18 +415,6 @@ export default function ManagementConsole({ session, onLogout }) {
   useEffect(() => {
     refreshSkillReviewSummary();
   }, [refreshSkillReviewSummary]);
-
-  useEffect(() => {
-    refreshDigitalEmployeeCatalog();
-  }, [refreshDigitalEmployeeCatalog]);
-
-  useEffect(() => {
-    refreshBasicSkillCatalog();
-  }, [refreshBasicSkillCatalog]);
-
-  useEffect(() => {
-    refreshBusinessSkillCatalog();
-  }, [refreshBusinessSkillCatalog]);
 
   useEffect(() => {
     refreshControlPlaneState();
@@ -935,6 +897,11 @@ export default function ManagementConsole({ session, onLogout }) {
           </div>
         </header>
 
+        {[employeeCatalog, enterpriseSkillCatalog, businessCatalog].some(catalog => ["stale", "error", "denied"].includes(catalog.status)) ? (
+          <div role="status" className="inline-notice">目录暂时无法更新，显示的可能是上次读取的数据。请刷新后核对最新配置。
+            <button type="button" onClick={() => { refreshDigitalEmployeeCatalog(); refreshBasicSkillCatalog(); refreshBusinessSkillCatalog(); }}>重试</button>
+          </div>
+        ) : null}
         {activeView === "overview" ? (
           <Overview
             session={session}
@@ -967,6 +934,7 @@ export default function ManagementConsole({ session, onLogout }) {
             onNavigate={navigateToView}
             onSelectEmployee={navigateToEmployee}
             onBackToList={() => navigateToView("employees")}
+            onCatalogChange={refreshDigitalEmployeeCatalog}
             onMountChange={refreshDigitalEmployeeCatalog}
             onScheduleChange={refreshDigitalEmployeeCatalog}
             onModelBindingChange={applyModelBinding}

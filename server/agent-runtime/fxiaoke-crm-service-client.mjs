@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ClassifiedOperationEffectError } from "./classified-operation-effect-error.mjs";
 
 const CLIENT_VERSION = "fxiaoke-crm-service-client.v1";
@@ -40,9 +40,11 @@ function createFxiaokeCrmServiceClient({
   maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   now = () => Date.now(),
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  sealDiagnostic = null,
   tokenSafetyWindowSeconds = 300,
 } = {}) {
   const origin = allowedOrigin(baseUrl);
+  if (sealDiagnostic !== null && typeof sealDiagnostic !== "function") throw new TypeError("CRM diagnostic sealer must be a function");
   const maximumBytes = boundedInteger(maxResponseBytes, 1_024, 10_000_000) ||
     DEFAULT_MAX_RESPONSE_BYTES;
   const timeoutMs = boundedInteger(requestTimeoutMs, 1, 60_000) ||
@@ -127,7 +129,9 @@ function createFxiaokeCrmServiceClient({
       controller.abort();
     }, timeoutMs);
     try {
-      const response = await fetchImpl(new URL(pathname, origin).toString(), {
+      const requestUrl = new URL(pathname, origin);
+      requestUrl.searchParams.set("thirdTraceId", randomUUID());
+      const response = await fetchImpl(requestUrl.toString(), {
         method: "POST",
         redirect: "error",
         headers: { "Content-Type": "application/json", ...extraHeaders },
@@ -149,7 +153,10 @@ function createFxiaokeCrmServiceClient({
       const parsed = await readBoundedJson(response, maximumBytes,
         outcomeStatus(outcomeUnknownAfterDispatch));
       if (upstreamRejected(parsed)) {
-        throw upstreamRejectedError(parsed, outcomeUnknownAfterDispatch, response.status);
+        let receiptPayload = null;
+        try { receiptPayload = sealDiagnostic?.({ errorCode: parsed.errorCode, errorMessage: parsed.errorMessage, errorDescription: parsed.errorDescription, traceId: parsed.traceId, thirdTraceId: requestUrl.searchParams.get("thirdTraceId") }) || null; }
+        catch { /* Diagnostic unavailability never changes the external-effect outcome. */ }
+        throw upstreamRejectedError(parsed, outcomeUnknownAfterDispatch, response.status, receiptPayload);
       }
       return parsed;
     } catch (error) {
@@ -274,16 +281,20 @@ function outcomeStatus(outcomeUnknownAfterDispatch) {
   return outcomeUnknownAfterDispatch ? "unknown" : "definitive_failed";
 }
 
-function upstreamRejectedError(response, outcomeUnknownAfterDispatch = false, httpStatus = null) {
+function upstreamRejectedError(response, outcomeUnknownAfterDispatch = false, httpStatus = null, receiptPayload = null) {
   const businessCode = String(response?.errorCode ?? "").trim();
   if (/^[0-9]{1,20}$/.test(businessCode)) {
-    const error = new ClassifiedOperationEffectError({
+    const descriptor = {
       status: outcomeUnknownAfterDispatch &&
         OUTCOME_UNKNOWN_BUSINESS_CODES_AFTER_DISPATCH.has(businessCode)
         ? "unknown"
         : "definitive_failed",
       safeResultCode: `fxiaoke_crm_service_upstream_rejected_${businessCode}`,
-    });
+      receiptPayload,
+    };
+    let error;
+    try { error = new ClassifiedOperationEffectError(descriptor); }
+    catch { error = new ClassifiedOperationEffectError({ ...descriptor, receiptPayload: null }); }
     const errorMessage = cleanText(response?.errorMessage, 200);
     error.upstreamDiagnostic = Object.freeze({
       ...(boundedInteger(httpStatus, 100, 599) !== null ? { httpStatus } : {}),
