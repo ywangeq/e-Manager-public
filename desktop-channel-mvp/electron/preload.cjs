@@ -9,6 +9,7 @@ async function invokeGroup(channel, input) {
 
 contextBridge.exposeInMainWorld("desktopChannel", Object.freeze({
   getEnvironment: () => ipcRenderer.invoke("desktop:get-environment"),
+  taskAuthorization: (input) => ipcRenderer.invoke("desktop:task-authorization", input),
   getLoginState: () => ipcRenderer.invoke("desktop:get-login-state"),
   onLoginStateChanged: (listener) => {
     const wrapped = (_event, state) => listener(state);
@@ -50,6 +51,8 @@ contextBridge.exposeInMainWorld("desktopChannel", Object.freeze({
   personalAutomations: (request) => ipcRenderer.invoke("desktop:personal-automations", request),
   listMyTasks: () => ipcRenderer.invoke("desktop:list-my-tasks"),
   groupStudio: Object.freeze({
+    interactions: input => invokeGroup("desktop:group-interactions",input),
+    question: input => invokeGroup("desktop:group-question",input),
     renameGoal: (input) => invokeGroup("desktop:group-title", input),
     acceptance: (input) => invokeGroup("desktop:group-acceptance", input),
     deleteHistory: (input) => invokeGroup("desktop:group-history-delete", input),
@@ -92,6 +95,11 @@ contextBridge.exposeInMainWorld("desktopChannel", Object.freeze({
   loadToolCredentialFromClipboard: (toolId) => ipcRenderer.invoke("desktop:load-tool-credential-from-clipboard", toolId),
   storeToolCredential: (toolId, credentialText) => ipcRenderer.invoke("desktop:store-tool-credential", { toolId, credentialText }),
   clearToolCredential: (toolId) => ipcRenderer.invoke("desktop:clear-tool-credential", toolId),
+  onFeishuAuthorizationRequested: (listener) => {
+    const wrapped = (_event, value) => listener(value);
+    ipcRenderer.on("desktop:feishu-authorization-requested", wrapped);
+    return () => ipcRenderer.removeListener("desktop:feishu-authorization-requested", wrapped);
+  },
   feishuAuthorization: (input) => ipcRenderer.invoke("desktop:feishu-authorization", input),
   subsystemConnections: (input) => ipcRenderer.invoke("desktop:subsystem-connections", input),
   calendarOpenLink: (input) => ipcRenderer.invoke("desktop:calendar-open-link", input),
@@ -162,6 +170,11 @@ contextBridge.exposeInMainWorld("desktopChannel", Object.freeze({
     const wrapped = (_event, payload) => listener(payload || {});
     ipcRenderer.on("desktop:assistant-task-provenance", wrapped);
     return () => ipcRenderer.removeListener("desktop:assistant-task-provenance", wrapped);
+  },
+  onDeviceExecutionFailure: (listener) => {
+    const wrapped = (_event, payload) => listener(payload || {});
+    ipcRenderer.on("desktop:device-execution-failure", wrapped);
+    return () => ipcRenderer.removeListener("desktop:device-execution-failure", wrapped);
   },
   onUpdateState: (listener) => {
     const wrapped = (_event, payload) => listener(payload || {});

@@ -1,6 +1,6 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
 import crypto from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readSystemImportPublicationHead } from "../../system-import-persistence.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { aiProviderCredentials, aiProviderRoutes } from "../../../src/data/catalog.js";
@@ -229,9 +229,10 @@ let runtimeDigitalEmployees = [];
 function currentRuntimeSkills({ task = null } = {}) {
   // Worker caches may lag a Center publication; the durable head remains authoritative.
   const statePath = process.env.SYSTEM_IMPORT_STORE_PATH || path.join(localDataDir, "system-import-state.json");
-  let published = [];
-  try { published = Object.values(JSON.parse(readFileSync(statePath, "utf8")).publishedBusinessSkills || {}); }
-  catch (error) { if (error.code !== "ENOENT" || runtimeSkills.some((skill) => skill.mvpPublication)) throw new Error("skill_publication_head_unavailable"); }
+  const published = readSystemImportPublicationHead({
+    storePath: statePath, mode: process.env.SYSTEM_IMPORT_STORE_MODE || "json",
+    requireExisting: runtimeSkills.some(skill => skill.mvpPublication),
+  });
   const current = new Map(runtimeSkills.map((skill) => [skill.id, skill]));
   for (const skill of published) current.set(skill.id, skill);
   return taskBoundSkills([...current.values()], task);

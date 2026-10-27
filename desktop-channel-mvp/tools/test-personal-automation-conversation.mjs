@@ -21,17 +21,15 @@ assert.equal(render({role:'assistant',taskId:'task_other',content:'x'},[record])
 const card=render({role:'assistant',taskId:'task_one',content:''},[record]).find(n=>n.props?.className==='personal-automation-card');assert.ok(card,'saved automation remains visible even if final model response is empty');card.props.onClick();assert.equal(opened,record);
 function content(node){if(typeof node==='string'||typeof node==='number')return String(node);if(!node || typeof node!=='object')return '';return [node?.props?.children].flat(Infinity).map(content).join('');}
 const Panel=await component('PersonalAutomationsPanel.jsx','PersonalAutomationsPanel',{notifications:[],automations:[60,90,3600].map((intervalSeconds,i)=>({...record,automationId:`pa_${i}`,employeeId:'employee',intervalSeconds,expiresAt:'2099-01-01T00:00:00.000Z',maxRuns:3,runCount:0,revision:1}))});
-const panel=Panel({}), panelNodes=nodes(panel), text=content(panel);
+const panel=Panel({initialAutomations:[]}), panelNodes=nodes(panel);
 assert.ok(!panelNodes.some(n=>['form','input','select','textarea'].includes(n.type)),'management has no manual creation inputs');
 assert.ok(!panelNodes.some(n=>n.type==='button' && /创建|新建/.test(content(n))),'creation remains a conversation action');
-for(const phrase of ['收起或隐藏时继续执行','退出或断连后停止新任务','不补跑错过的任务','每 1 分钟','每 90 秒','每 1 小时'])assert.ok(text.includes(phrase),phrase);
-const selectedPanel=Panel({selectedAutomationId:'pa_1'});
-const selectedRows=nodes(selectedPanel).filter(n=>n.type==='article' && n.props?.className?.includes('is-selected-automation'));
-assert.equal(selectedRows.length,1,'the selected automation is visibly distinguished from sibling definitions');
-assert.match(content(selectedRows[0]),/每 90 秒/,'selection identifies the exact definition, not merely the employee');
-assert.ok(selectedRows[0].props.ref,'the selected row is the scroll target');
-const workbenchRows=scope=>nodes(Panel({workbenchScope:scope})).filter(n=>n.type==='article');
-assert.equal(workbenchRows({employeeIds:['employee'],taskIds:['task_one']}).length,3,'current task retains its own schedules');
-assert.equal(workbenchRows({employeeIds:['employee'],taskIds:['task_other']}).length,0,'same employee schedules from another task stay hidden');
-assert.equal(workbenchRows({employeeIds:['other_employee'],taskIds:['task_one']}).length,0,'same task reference cannot cross employee scope');
-console.log('Conversation automation card: Center authority, navigation, no manual creation, presence copy and interval units passed (component logic, not visual acceptance).');
+assert.equal(panelNodes.filter(n=>n.type==='article').length,0,'default task list does not wrap runs in rules');
+assert.equal(panelNodes.find(n=>n.type==='PersonalAutomationRuns').props.rules.length,3);
+const workbenchRules=scope=>nodes(Panel({initialAutomations:[],workbenchScope:scope})).find(n=>n.type==='PersonalAutomationRuns').props.rules;
+assert.equal(workbenchRules({employeeIds:['employee'],taskIds:['task_one']}).length,3,'current task retains its own schedules');
+assert.equal(workbenchRules({employeeIds:['employee'],taskIds:['task_other']}).length,0,'same employee schedules from another task stay hidden');
+assert.equal(workbenchRules({employeeIds:['other_employee'],taskIds:['task_one']}).length,0,'workbench employee scope stays bounded');
+const source={id:'source-config-task',employeeId:'configurator',taskTitle:'Configuration provenance'};
+assert.equal(automationCalendar.automationSourceTask({sourceTaskId:source.id,employeeId:'execution-target'},[source]),source,'configuration provenance is separate from execution employee');
+console.log('Conversation saved-card authority/navigation, flat task list, bounded workbench and delegated source identity passed (component logic, not visual acceptance).');

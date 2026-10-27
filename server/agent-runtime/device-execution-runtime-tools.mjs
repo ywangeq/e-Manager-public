@@ -11,7 +11,7 @@ export function createDeviceExecutionRuntimeTools({ repository, sessionRegistry,
     throw new TypeError("device_execution_runtime_authority_required");
   const registrations = operations.map(entry => Object.freeze({ ...entry, adapterDigest: deviceExecutionAdapterDigest(entry.descriptor) }));
   return Object.freeze({
-    createForTask({ employee, session, task, ownership, authorizeToolCall } = {}) {
+    createForTask({ employee, session, task, ownership, authorizeToolCall, authorizePlatformOperation = null, platformOnly = false } = {}) {
       const lease = Object.freeze({ ...(ownership?.lease || ownership) });
       const readLiveTask = () => repository.canPublishArtifactWithLease({ tenantScope: task?.tenantScope, taskId: task?.taskId,
         leaseId: lease.leaseId, workerIdDigest: lease.workerIdDigest, fencingToken: lease.fencingToken, now: new Date(now()) });
@@ -19,7 +19,7 @@ export function createDeviceExecutionRuntimeTools({ repository, sessionRegistry,
       try { canonical = readLiveTask(); } catch { canonical = null; }
       if (!canonical || !session || typeof authorizeToolCall !== "function") return createDeviceExecutionToolExecutor({ employee, operations: registrations.filter(entry => isPublished(entry) === true) });
       repository.deviceReads?.reconcileForTask({ tenantScope: canonical.tenantScope, taskId: canonical.taskId, ownership: lease, now: new Date(now()) });
-      const available = registrations.filter(entry => isPublished(entry) === true && sessionRegistry.resolveTask({ session, task: canonical, adapterDigest: entry.adapterDigest }));
+      const available = registrations.filter(entry => (platformOnly ? entry.platformBuiltin===true : entry.platformBuiltin!==true) && isPublished(entry) === true && sessionRegistry.resolveTask({ session, task: canonical, adapterDigest: entry.adapterDigest }));
       if (!available.length) return createDeviceExecutionToolExecutor({ employee, operations: registrations.filter(entry => isPublished(entry) === true) });
       const device = sessionRegistry.resolveTask({ session, task: canonical, adapterDigest: available[0].adapterDigest });
       const context = Object.freeze({ taskId: canonical.taskId, taskInputDigest: canonical.inputDigest, actorDigest: canonical.actorSubjectDigest,
@@ -36,7 +36,8 @@ export function createDeviceExecutionRuntimeTools({ repository, sessionRegistry,
       };
       const described = available.map(entry => ({ ...entry, operation: { ...entry.operation,
         summary: `${entry.operation.summary || entry.name} 当前时间（UTC）：${new Date(now()).toISOString()}；设备时区：${device.timeZone || "未提供，请确认后查询"}。` } }));
-      return createDeviceExecutionToolExecutor({ employee, operations: described, context, authorizeToolCall, validateLiveContext,
+      return createDeviceExecutionToolExecutor({ employee, operations: described, context, platformToolIds:authorizePlatformOperation ? available.filter(e=>e.platformBuiltin===true).map(e=>e.descriptor.toolId) : [],
+        authorizeToolCall:(call,operation,all)=>available.some(e=>e.platformBuiltin===true && e.descriptor.toolId===operation.toolId) ? authorizePlatformOperation?.({call,operation,task:canonical,session}) : authorizeToolCall(call,operation,all), validateLiveContext,
         idempotentEffectService, operationReceiptProjector, receiptContext: operationReceiptContextForExecutionOwnership({task:canonical,lease}),
         dispatchOperation: (request, options) => dispatchService.dispatchOperation({ ...request, tenantScope: canonical.tenantScope, ownership: lease }, options) });
     },

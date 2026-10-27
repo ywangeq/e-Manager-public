@@ -179,6 +179,9 @@ function createRuntimeTaskPersistence({ env = process.env, projectRoot, now = ne
 }
 
 function continuationTaskMatches(task, identity) {
+  if (task?.sessionId === null && identity?.sessionId === `task:${task.taskId}`) {
+    return ["tenantScope","taskId","actorIssuer","actorSubjectDigest","employeeId","inputDigest","executionDeadlineAt"].every(field=>task[field]===identity[field]);
+  }
   return Boolean(task && ["tenantScope", "taskId", "actorIssuer", "actorSubjectDigest", "employeeId",
     "sessionId", "inputDigest", "executionDeadlineAt"].every(field => task[field] === identity[field]));
 }

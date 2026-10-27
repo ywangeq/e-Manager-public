@@ -17,7 +17,7 @@ export function createUnsignedUpdateDownload({ directory, fetchInstaller, openPa
       || !Number.isSafeInteger(release?.artifactSize) || release.artifactSize < 1
       || release.artifactSize > MAX_INSTALLER_BYTES) throw new Error("invalid_installer_metadata");
     const version = release.version;
-    const fileName = `SmartMore-Digital-Workforce-${version}-${platform === "darwin" ? "arm64" : "x64"}.${suffix}`;
+    const fileName = `e-Manager-${version}-${platform === "darwin" ? "arm64" : "x64"}.${suffix}`;
     const destination = path.join(directory, fileName);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const existing = await stat(destination).catch(() => null);

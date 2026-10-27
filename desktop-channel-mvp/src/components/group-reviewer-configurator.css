@@ -9,6 +9,18 @@
   background: var(--panel);
   cursor: pointer;
 }
+.group-reviewer-drop-hint button {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  color: var(--cyan);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.group-reviewer-drop-hint button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .group-reviewer-config-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .group-reviewer-config {
   display: grid;

@@ -3,6 +3,7 @@ import { safeGroupRequestErrorCode } from "./agent-runtime/group-execution-error
 import { assertGroupScope, groupContentDigest, groupObject, normalizeGroupBudget, groupContractError, groupDigest, groupId, normalizeGroupPlanDraft, normalizeGroupPlan, normalizeGroupRun, normalizeGroupQuestion, normalizeWorkGoal, normalizeGroupVersion } from "./agent-runtime/group-contracts-v1.mjs";
 import { projectGroupRunSafe } from "./agent-runtime/group-safe-projection-v1.mjs";
 import { bindGroupReviewerSkill } from "./agent-runtime/group-reviewer-skill-binding.mjs";
+import { DEFAULT_PROVIDER_TIMEOUT_POLICY } from "./agent-runtime/provider-timeout-policy.mjs";
 
 const CONTRACT_VERSION = "group-studio-http.v1";
 const LEGACY_TURN_WARNING = "历史原话无法按轮次还原，未对累计目标作推测拆分。";
@@ -16,6 +17,8 @@ export function createGroupStudioHandlers({
   coordinator = null,
   reviewOpinionReader = null,
   deliveryAcceptance = null,
+  taskInteractionService = null,
+  readConsultation = null,
   requireSession,
   resolveActor,
   groupMaterialReferenceService = null,
@@ -63,6 +66,25 @@ export function createGroupStudioHandlers({
     let persistedPlanningContext = null;
     try {
       actor = actorFor(session);
+      const consultationMatch=url.pathname.match(/^\/api\/group-studio\/questions\/([A-Za-z0-9][A-Za-z0-9._:@-]{0,159})$/);
+      if(req.method==="GET" && consultationMatch){
+        const question=groups.readQuestion(actor,consultationMatch[1]);
+        if(!question?.execution || !readConsultation)throw groupContractError("group_question_not_found");
+        res.setHeader?.("Cache-Control","private, no-store");
+        return sendJson(res,200,{ok:true,question:await readConsultation({actor,session,question})});
+      }
+      const interactionMatch=url.pathname.match(/^\/api\/group-studio\/tasks\/([A-Za-z0-9][A-Za-z0-9._:@-]{0,127})\/interactions$/);
+      if(interactionMatch && ["GET","POST"].includes(req.method)){
+        const task=runtimeTaskRepository.get(interactionMatch[1],{tenantScope:actor.tenantScope});
+        if(!task || !["group_step","group_consultation"].includes(task.taskType))throw groupContractError("group_task_binding_invalid");
+        assertGroupScope(task,actor);
+        if(!taskInteractionService)throw groupContractError("group_coordinator_unavailable");
+        res.setHeader?.("Cache-Control","private, no-store");
+        if(req.method==="GET")return sendJson(res,200,{ok:true,taskId:task.taskId,...await taskInteractionService.read(task)});
+        const input=await readJsonBody(req,32*1024);
+        groupObject(input,input?.kind==="parameter"?["id","kind","schemaDigest","arguments"]:["id","kind","decision"]);
+        return sendJson(res,200,await taskInteractionService.submit({task,...input}));
+      }
       const titleMatch = url.pathname.match(/^\/api\/group-studio\/goals\/([^/]+)\/title$/);
       if (req.method === "PATCH" && titleMatch) {
         const goalId = groupId(decodeURIComponent(titleMatch[1]));
@@ -415,7 +437,12 @@ export function createGroupStudioHandlers({
         if (new Set(requestedMembers.map(member => member.employeeId)).size !== requestedMembers.length) throw groupContractError("group_duplicate_identifier");
         const employees = await resolveMessageMembers({ actor, session, members: requestedMembers });
         if (!Array.isArray(employees) || employees.length !== requestedMembers.length || employees.some((employee, index) => employee.id !== requestedMembers[index].employeeId || employee.version !== requestedMembers[index].employeeVersion)) throw groupContractError("group_member_version_invalid");
-        const budget = normalizeGroupBudget(input.budget);
+        const existingGoal = groups.readGoal(actor, goalId, 1);
+        // Desktop supplies no separate demo timer. Freeze the existing Runtime
+        // default in the v1 budget; retries retain the originally saved value.
+        const budget = normalizeGroupBudget(input.budget?.maxDurationMs === undefined
+          ? { ...input.budget, maxDurationMs: existingGoal?.budget.maxDurationMs ?? DEFAULT_PROVIDER_TIMEOUT_POLICY.taskExecutionTotalMs }
+          : input.budget);
         const inputRefs = input.inputRefs || [];
         const planningHints = input.planningHints || [];
         const resourceScope = input.resourceScope || [];
@@ -433,7 +460,6 @@ export function createGroupStudioHandlers({
           ...(reviewerSkillBinding ? { reviewerSkillBinding } : {}),
         });
         if (existingVersion && existingVersion.idempotencyKey !== version.idempotencyKey) throw groupContractError("group_idempotency_conflict");
-        const existingGoal = groups.readGoal(actor, goalId, 1);
         if (existingGoal && existingGoal.objectiveDigest !== groupContentDigest({ objective })) throw groupContractError("group_idempotency_conflict");
         const reference = existingGoal || await createObjectiveReference({ actor, session, goalId, objective });
         const normalizedGoal = normalizeWorkGoal({ contractVersion: "work-goal.v1", ...actor, goalId, revision: 1, idempotencyKey: `goal-${key}`, objectiveRef: reference.objectiveRef, objectiveDigest: reference.objectiveDigest, phase: "adopted", budget, completionConditions: input.completionConditions, inputRefs,
@@ -476,11 +502,13 @@ export function createGroupStudioHandlers({
         const input = await readJsonBody(req, 8 * 1024);
         const expectedRevision = Number(input.expectedRevision);
         if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw groupContractError("group_revision_invalid");
+        if (groups.readQuestion(actor,questionAnswerMatch[1])?.execution) throw groupContractError("group_authorization_denied");
         const question = groups.answerQuestion({actor, questionId:questionAnswerMatch[1], expectedRevision, answerRef:input.answerRef, messageId:input.messageId});
         return sendJson(res, 200, {ok:true, contractVersion:CONTRACT_VERSION, question});
       }
       if (req.method === "POST" && url.pathname === "/api/group-studio/questions") {
         const input = await readJsonBody(req, 16 * 1024);
+        if (["execution","messages","inputClosed","followupOf"].some(key=>input[key] !== undefined)) throw groupContractError("group_authorization_denied");
         const question = normalizeGroupQuestion({...input, tenantScope:actor.tenantScope, actorIssuer:actor.actorIssuer, actorSubjectDigest:actor.actorSubjectDigest});
         const run = groups.readRun(actor, question.runId);
         if (!run || run.planRevision !== question.planRevision) throw groupContractError("group_question_run_revision_invalid");
@@ -560,7 +588,7 @@ export function createGroupStudioHandlers({
         }
       }
       const code = safeGroupRequestErrorCode(error?.code);
-      const status = ["group_actor_scope_denied", "group_acceptance_denied"].includes(code) ? 403 : ["group_revision_conflict", "group_goal_revision_stale", "group_delivery_changed", "group_acceptance_conflict", "group_title_conflict"].includes(code) ? 409 : 422;
+      const status = ["group_actor_scope_denied", "group_authorization_denied", "group_acceptance_denied"].includes(code) ? 403 : ["group_revision_conflict", "group_goal_revision_stale", "group_delivery_changed", "group_acceptance_conflict", "group_title_conflict"].includes(code) ? 409 : 422;
       return sendJson(res, status, {ok:false, contractVersion:CONTRACT_VERSION, error:code, ...(persistedPlanningContext || {})});
     }
   }

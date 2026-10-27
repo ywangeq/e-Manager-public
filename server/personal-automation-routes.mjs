@@ -1,13 +1,24 @@
 import { createDeviceWorkspaceInputMaterialBindingDescriptor } from "./agent-runtime/task-material-binding.mjs";
 
-export function createPersonalAutomationRoutes({ service, requireSession, readJsonBody, sendJson, readDeviceConnection = null, bindDeviceTask = null, readWorkspaceConnection = null, bindWorkspaceTask = null }) {
+export function createPersonalAutomationRoutes({ service, requireSession, readJsonBody, sendJson, readDeviceConnection = null, bindDeviceTask = null, readWorkspaceConnection = null, bindWorkspaceTask = null, localRulesOnly = false }) {
   return { async handle(req,res,url) {
-    const match = url.pathname.match(/^\/api\/me\/personal-automations(?:\/([^/]+)(?:\/(read|dispatch|run-once))?)?$/);
+    const match = url.pathname.match(/^\/api\/me\/personal-automations(?:\/([^/]+)(?:\/(read|dispatch|run-once|migration))?)?$/);
     if (!match) return;
     const session = requireSession(req,res);
     if (!session) return;
     try {
       const id = match[1];
+      if(localRulesOnly && req.method==="GET" && id==="capability")return sendJson(res,200,{ok:true,contractVersion:"local-personal-automation.v1",storageOwner:"device",triggerOwner:"device",executionOwner:"center_runtime"});
+      if(match[2]==="migration") {
+        if(!readDeviceConnection?.({req,session}))throw Object.assign(new Error(),{code:"personal_automation_device_unavailable"});
+        if(req.method==="GET")return sendJson(res,200,{ok:true,migration:await service.exportForDevice(session,id)});
+        if(req.method==="POST")return sendJson(res,200,{ok:true,automation:service.transferToDevice(session,id,await readJsonBody(req,1024))});
+      }
+      if(localRulesOnly && (req.method==="POST" && (!id || ["dispatch","run-once"].includes(match[2])) || req.method==="PATCH" && id)) {
+        const input=await readJsonBody(req,8192);
+        if(req.method!=="PATCH" || !["pause","disable"].includes(input?.action))throw Object.assign(new Error(),{code:"personal_automation_local_migration_required"});
+        return sendJson(res,200,{ok:true,automation:await service.change(session,id,input)});
+      }
       if (req.method === "GET" && !id) return sendJson(res,200,{ok:true,...service.list(session)});
       if (req.method === "GET" && id && !match[2]) return sendJson(res,200,{ok:true,...service.detail(session,id)});
       if (req.method === "POST" && !id) return sendJson(res,201,{ok:true,automation:await service.create(session,await readJsonBody(req,8192))});

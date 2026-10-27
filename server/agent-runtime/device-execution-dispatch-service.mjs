@@ -1,3 +1,5 @@
+import { isDeviceExecutionFailureCode } from "../../desktop-channel-mvp/shared/device-operation-failures.mjs";
+import { DEVICE_EXECUTION_TIMING_VERSION } from "../../desktop-channel-mvp/shared/device-operation-timing.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { boundedDeviceExecutionResult, deviceExecutionAdapterDigest, deviceExecutionOperationDigest,
   DEVICE_EXECUTION_OPERATION_VERSION, normalizeDeviceExecutionClaim } from "../../desktop-channel-mvp/shared/device-execution-operation-v1.mjs";
@@ -27,7 +29,7 @@ export function createDeviceExecutionDispatchService({ attempts, descriptors = [
   }
   async function live(entry) {
     return pending.get(entry.key) === entry && !entry.signal?.aborted && now() < Date.parse(entry.claim.expiresAt) && canonicalLive(entry) &&
-      await validateLiveContext(entry.binding, { tenantScope: entry.tenantScope, ownership: entry.ownership }) === true &&
+      await validateLiveContext(entry.binding, { tenantScope: entry.tenantScope, ownership: entry.ownership, input: entry.input }) === true &&
       pending.get(entry.key) === entry && !entry.signal?.aborted && now() < Date.parse(entry.claim.expiresAt) && canonicalLive(entry);
   }
   function move(entry, nextStatus) {
@@ -59,13 +61,15 @@ export function createDeviceExecutionDispatchService({ attempts, descriptors = [
     const normalized = descriptor.normalizeInput(structuredClone(input));
     if (!isDeepStrictEqual(normalized, input) || binding.inputDigest !== deviceExecutionOperationDigest({ input: normalized })) fail("dispatch_input_invalid");
     const privateInput = freeze(structuredClone(normalized));
-    const expiresAt = new Date(now() + 90_000).toISOString();
+    // Use the existing v1 two-minute authority window. Expiry ends waiting;
+    // it does not establish that the operation failed or authorize a replay.
+    const expiresAt = new Date(now() + 120_000).toISOString();
     const claimBody = { contractVersion: DEVICE_EXECUTION_OPERATION_VERSION, taskId: binding.taskId, toolCallId: binding.toolCallId,
       toolId: binding.toolId, operationId: binding.operationId, adapterDigest: binding.adapterDigest,
       taskInputDigest: binding.taskInputDigest, actorDigest: binding.actorDigest, deviceSessionDigest: binding.deviceSessionDigest,
       expiresAt, input: privateInput };
     const claim = normalizeDeviceExecutionClaim({ ...claimBody, operationDigest: deviceExecutionOperationDigest(claimBody) }, descriptor, now());
-    if (!claim || await validateLiveContext(binding, { tenantScope, ownership }) !== true || signal?.aborted) fail("dispatch_authority_unavailable");
+    if (!claim || await validateLiveContext(binding, { tenantScope, ownership, input: privateInput }) !== true || signal?.aborted) fail("dispatch_authority_unavailable");
     const created = attempts.create({ tenantScope, ownership, binding, now: new Date(now()), expiresAt });
     if (!created.created) fail("attempt_not_replayable");
     const entry = { tenantScope, ownership: Object.freeze({ ...ownership }), binding: Object.freeze({ ...binding }),
@@ -81,7 +85,7 @@ export function createDeviceExecutionDispatchService({ attempts, descriptors = [
       if (signal?.aborted) entry.abort();
     });
   }
-  async function claimNext(identity) {
+  async function claimNext(identity, { includeTiming = false } = {}) {
     for (const entry of pending.values()) {
       if (!matches(entry, identity)) continue;
       if (!await live(entry)) { abandon(entry, "authority_changed"); continue; }
@@ -90,7 +94,10 @@ export function createDeviceExecutionDispatchService({ attempts, descriptors = [
       try { move(entry, "running"); } catch { continue; }
       // The CAS is synchronous after the last live check. Return one immutable
       // fixed-operation claim; repeated polls cannot dispatch it again.
-      return Object.freeze({ attemptId: entry.attemptId, claim: entry.claim });
+      const remainingMs = Math.max(0, Date.parse(entry.claim.expiresAt) - now());
+      if (!remainingMs) { abandon(entry, "timed_out"); continue; }
+      return Object.freeze({ attemptId: entry.attemptId, claim: entry.claim,
+        ...(includeTiming ? { timing: Object.freeze({contractVersion:DEVICE_EXECUTION_TIMING_VERSION, remainingMs}) } : {}) });
     }
     return null;
   }
@@ -99,11 +106,12 @@ export function createDeviceExecutionDispatchService({ attempts, descriptors = [
     if (!entry || !matches(entry, identity) || operationDigest !== entry.claim.operationDigest || !await live(entry)) return false;
     return attempts.read({ tenantScope: entry.tenantScope, attemptId }).status === "running";
   }
-  async function complete(identity, { attemptId, operationDigest, status, result } = {}) {
+  async function complete(identity, { attemptId, operationDigest, status, result, failureCode } = {}) {
     const entry = pending.get(keyFor(identity?.tenantScope, attemptId));
     if (!entry || !matches(entry, identity) || operationDigest !== entry.claim.operationDigest) fail("result_binding_unavailable");
     if (!await validateClaim(identity, attemptId, operationDigest)) fail("result_authority_unavailable");
     if (!["completed", "failed", "canceled"].includes(status)) fail("result_status_invalid");
+    if (failureCode !== undefined && (status === "completed" || !isDeviceExecutionFailureCode(failureCode))) fail("failure_code_invalid");
     let projected;
     try {
       if (status === "completed") projected = boundedDeviceExecutionResult(result, entry.descriptor);
@@ -114,7 +122,7 @@ export function createDeviceExecutionDispatchService({ attempts, descriptors = [
     if (!await validateClaim(identity, attemptId, operationDigest)) fail("result_authority_unavailable");
     move(entry, status);
     if (status === "completed") settle(entry, null, { status, binding: entry.binding, result: projected });
-    else settle(entry, new Error(`device_execution_${status}`));
+    else settle(entry, Object.assign(new Error(failureCode || `device_execution_${status}`), failureCode ? {code:failureCode} : {}));
     return Object.freeze({ ok: true, status });
   }
   return Object.freeze({ dispatchOperation, claimNext, validateClaim, complete,

@@ -1,0 +1,15 @@
+.group-prototype-shell .group-goal-text { min-width: 0; color: var(--text); font-size: 11px; line-height: 1.5; }
+.group-prototype-shell .group-goal-text > summary { display: flex; align-items: flex-start; gap: 6px; min-width: 0; cursor: pointer; list-style: none; }
+.group-prototype-shell .group-goal-text > summary::-webkit-details-marker { display: none; }
+.group-prototype-shell .group-goal-text > summary > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--goal-summary-lines); flex: 1; min-width: 0; margin: 0; overflow: hidden; overflow-wrap: anywhere; font-weight: 400; }
+.group-prototype-shell .group-goal-text > summary > svg { flex: none; margin-top: 2px; }
+.group-prototype-shell .group-goal-text[open] > summary > svg { transform: rotate(180deg); }
+.group-prototype-shell .group-goal-text > summary:focus-visible, .group-prototype-shell .group-goal-full-text:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 3px; }
+.group-prototype-shell .group-goal-full-text { max-height: min(160px, 20vh); margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; scrollbar-width: thin; }
+.group-prototype-shell .group-objective { max-height: min(280px, 38vh); padding: 12px; overflow: auto; scrollbar-width: thin; }
+.group-prototype-shell .group-objective > .group-goal-text { margin-top: 6px; }
+.group-prototype-shell .group-objective > em { margin-top: 8px; }
+.group-prototype-shell .group-canvas-column .group-context-strip, .group-prototype-shell .group-canvas-column .group-context-strip.is-active { align-items: flex-start; color: var(--text); border-color: var(--line); background: var(--panel); }
+.group-prototype-shell .group-context-strip > .group-goal-text { flex: 1; }
+.group-prototype-shell .group-context-strip > strong, .group-prototype-shell .group-context-strip > b, .group-prototype-shell .group-context-strip > button { flex: none; white-space: nowrap; }
+.group-prototype-shell .group-context-strip > .group-context-dot { margin-top: 5px; }

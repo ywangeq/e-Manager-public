@@ -11,10 +11,10 @@ function extract(text, name, prefix = "") {
 }
 function deferred() { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j; }); return { resolve, reject, promise }; }
 const tick = () => new Promise(r => setImmediate(r));
-for (const outcome of ["success", "cancel", "load-error", "load-reject", "redirect", "unconfirmed"]) {
+for (const updateOnly of [false,true]) for (const outcome of ["success", "cancel", "load-error", "load-reject", "redirect", "unconfirmed"]) {
   const identity = deferred(), load = deferred();
   const events = [], callbacks = {}, windows = [];
-  let probe, reads = 0, cleared = 0;
+  let probe, reads = 0, cleared = 0, shown = 0;
   class Window {
     constructor() { windows.push(this); this.dead = false; this.webContents = { on: (name, fn) => { callbacks[name] = fn; } }; }
     once(name, fn) { callbacks[name] = fn; }
@@ -23,8 +23,8 @@ for (const outcome of ["success", "cancel", "load-error", "load-reject", "redire
     close() { this.dead = true; callbacks.closed(); }
     show() {} focus() {} loadURL() { return load.promise; }
   }
-  const host = () => ({ isDestroyed: () => false, show() {}, focus() {}, webContents: { send: (channel, state) => events.push({ channel, ...state }) } });
-  const scope = vm.createContext({ URL, BrowserWindow: Window, loginWindow: null, loginStatusTimer: null,
+  const host = () => ({ isDestroyed: () => false, show() {shown++;}, focus() {}, webContents: { send: (channel, state) => events.push({ channel, ...state }) } });
+  const scope = vm.createContext({ URL, BrowserWindow: Window, loginWindow: null, loginStatusTimer: null, loginCompletionPromise: null,
     desktopLogoutInProgress: false, mainWindow: host(), cockpitWindow: host(), serverUrl: "https://center.example",
     FORTRESS_LOGIN_ALLOWED_ORIGINS: [], secureWebContents() {},
     fetchDesktopIdentity: () => { reads++; return identity.promise; },
@@ -32,18 +32,18 @@ for (const outcome of ["success", "cancel", "load-error", "load-reject", "redire
     setInterval: fn => { probe = fn; return 1; }, clearInterval: () => { cleared++; }
   });
   vm.runInContext([extract(source, "openLoginWindow"), extract(source, "notifyDesktopLoginState")].join("\n"), scope);
-  scope.openLoginWindow(); scope.openLoginWindow();
+  const completion=scope.openLoginWindow(updateOnly ? {showMainAfterLogin:false} : undefined); assert.equal(scope.openLoginWindow(),completion);
   assert.equal(windows.length, 1, "repeated login reuses the current window");
   assert.equal(events.filter(e => e.phase === "waiting").length, 2, "both renderers receive pending state");
   if (outcome === "success") {
     probe(); probe(); assert.equal(reads, 1, "concurrent navigation/poll probes share the pending identity check");
     identity.resolve({ response: { ok: true }, data: { ok: true, session: {} } }); await tick();
-    assert.equal(windows[0].dead, true);
+    assert.equal(windows[0].dead, true);assert.equal(await completion,true);assert.equal(shown,updateOnly ? 0 : 1,"update auth does not force the business window");
     assert.equal(events.filter(e => e.phase === "restoring").length, 2);
     assert.equal(events.some(e => e.phase === "idle"), false, "successful window close never returns to the login gate");
   } else if (outcome === "cancel") {
     probe(); windows[0].close(); identity.resolve({ response: { ok: true }, data: { ok: true, session: {} } }); await tick();
-    assert.equal(events.some(e => e.phase === "restoring"), false, "late identity cannot complete a canceled attempt");
+    assert.equal(events.some(e => e.phase === "restoring"), false, "late identity cannot complete a canceled attempt");assert.equal(await completion,false);
   } else if (outcome === "load-error") {
     callbacks["did-fail-load"]({}, -7, "", "", true);
     assert.equal(events.filter(e => e.error).length, 2, "both windows receive safe load failure copy");
@@ -83,4 +83,17 @@ scope.desktopApi.getSystemStatus = () => stale.promise;
 const staleRefresh = scope.refreshSystemStatus(); scope.authPhaseRevision.current++;
 phase = "waiting"; stale.resolve({ authenticated: false }); await staleRefresh;
 assert.equal(phase, "waiting"); assert.equal(systemStatus.authenticated, true, "old refresh cannot overwrite a new login attempt");
+// A successful status read can establish the actor while another read still
+// carries the previous main-process version. Its fenced reply must not log out UI.
+for (const reply of [{authenticated:false,reasonCode:"desktop_actor_changed"},
+  {authenticated:false,connected:false,identityStatus:"unavailable"}]) {
+  scope.desktopApi.getSystemStatus=async()=>reply;
+  scope.authPhaseRevision.current=4;
+  phase="idle";systemStatus={authenticated:true,actor:{name:"Current"}};
+  scope.setSystemStatus=value=>{systemStatus=typeof value==="function"?value(systemStatus):value;};
+  await scope.refreshSystemStatus();
+  assert.equal(systemStatus.authenticated,true,"stale/unavailable identity cannot erase current workspace");
+  assert.equal(systemStatus.actor.name,"Current");
+  if(reply.identityStatus)assert.equal(systemStatus.offline,true);
+}
 console.log("Enterprise login transition: pending/success/cancel/failure, both windows, probe deduplication and stale refresh fences passed.");

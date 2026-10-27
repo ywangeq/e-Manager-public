@@ -94,7 +94,7 @@ export function createPromotedGroupCatalogReader({ directory, publicOrigin, chan
     const normalized = {};
     for (const [id, options] of Object.entries(platforms)) {
       const entry = manifest.artifacts[id];
-      const fileName = `SmartMore-Digital-Workforce-${manifest.version}-${options.suffix}`;
+      const fileName = `e-Manager-${manifest.version}-${options.suffix}`;
       assert.equal(entry.fileName, fileName);
       assert.equal(entry.url, new URL(`${channel}/releases/${manifest.version}/${fileName}`, base).toString());
       assert.ok(!Object.hasOwn(entry, "signed") && !Object.hasOwn(entry, "updateFeedUrl"));

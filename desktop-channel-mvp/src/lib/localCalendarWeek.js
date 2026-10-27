@@ -21,5 +21,23 @@ export function localCalendarWeek(rule, days, now) {
       }
     }
   }
-  return days.map(day => {const times=slots.get(day.start)||[];return {...day,localEvents:times.length ? [{kind:"local",localRule:rule,first:times[0],last:times.at(-1),count:times.length}] : []};});
+  const past=new Map();
+  for(const period of rule.calendarPeriods || []) {
+    const interval=period.intervalMinutes*60_000;
+    const from=Math.max(period.effectiveFrom,days[0].start),until=Math.min(period.effectiveUntil ?? now,now,days.at(-1).end);
+    if(!period.enabled || !Number.isFinite(period.anchor) || interval<15*60_000 || until<=from)continue;
+    let next=period.anchor;
+    if(period.windowStart===period.windowEnd)next+=Math.max(0,Math.ceil((from-next)/interval))*interval;
+    for(let i=0;i<1_000_000 && next<until;i++) {
+      next=allowedTime(next,period.windowStart,period.windowEnd);
+      if(next>=until)break;
+      const day=days.find(day=>day.start<=next && next<day.end);
+      if(day && next>=from)past.set(day.start,[...(past.get(day.start)||[]),next]);
+      next+=interval;
+    }
+  }
+  return days.map(day => {const times=slots.get(day.start)||[],history=past.get(day.start)||[];return {...day,localEvents:[
+    ...(history.length ? [{kind:"local",past:true,localRule:rule,first:history[0],last:history.at(-1),count:history.length}] : []),
+    ...(times.length ? [{kind:"local",localRule:rule,first:times[0],last:times.at(-1),count:times.length}] : []),
+  ]};});
 }

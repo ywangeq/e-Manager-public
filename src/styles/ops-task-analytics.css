@@ -63,5 +63,5 @@
 .ops-model-trends h3 { margin: 0; font-size: .94rem; }
 
 .ops-interactive-chart { width: 100%; height: 330px; min-width: 0; }
-.ops-interactive-chart svg text { fill: unset; font-size: 12px; }
+.ops-interactive-chart svg text { fill: var(--muted); font-size: 12px; }
 @media (max-width: 560px) { .ops-interactive-chart { height: 310px; } }

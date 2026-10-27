@@ -29,6 +29,13 @@ function createDefaultProviderAdapterRegistry({ fetch = globalThis.fetch } = {})
         id: "openai-public-responses",
         upstreamDialect: "openai_public",
       }),
+      createOpenAiResponsesProviderAdapter({
+        authMode: "api_key",
+        defaultCompat: { maxOutputTokens: "supported" },
+        fetch,
+        id: "openai-compatible-responses",
+        upstreamDialect: "openai_compatible_responses",
+      }),
       createOpenAiChatCompletionsProviderAdapter({
         authMode: "api_key",
         fetch,
@@ -78,7 +85,7 @@ function createOpenAiResponsesProviderAdapter({
   async function requestPayload({ lease = {}, body = {}, canonicalContent = [], onTextDelta = null, signal = null, timeoutController = null } = {}) {
     const response = await post({ lease, body, canonicalContent, signal, timeoutController });
     let streamedText = "";
-    const { events, json } = await readTimedProviderResponse(response, { signal, timeoutController,
+    const { events, json } = await readTimedProviderResponse(response, { signal, timeoutController, strictCompletion: lease.compat?.requireCompletedResponse === true,
       onEvent: async (event) => {
         if (isSemanticProviderEvent(event)) timeoutController?.markSemanticOutput?.();
         if (!isTextDeltaEvent(event)) return;
@@ -90,9 +97,11 @@ function createOpenAiResponsesProviderAdapter({
     });
     if (json) {
       if (hasCanonicalSemanticOutput(json)) timeoutController?.markSemanticOutput?.();
+      assertCompletedResponse(lease, json);
       return json;
     }
     throwForFailedEvent(events);
+    assertCompletedResponse(lease, [...events].reverse().find((event) => event?.type === "response.completed")?.response);
     const completed = [...events].reverse().find((event) => event?.type === "response.completed")?.response || {};
     const completedItems = events
       .filter((event) => event?.type === "response.output_item.done" && event.item)
@@ -115,7 +124,7 @@ function createOpenAiResponsesProviderAdapter({
   async function requestText({ lease = {}, body = {}, canonicalContent = [], onTextDelta = null, signal = null, timeoutController = null } = {}) {
     const response = await post({ lease, body, canonicalContent, signal, timeoutController });
     let streamedText = "";
-    const { events, json } = await readTimedProviderResponse(response, { signal, timeoutController,
+    const { events, json } = await readTimedProviderResponse(response, { signal, timeoutController, strictCompletion: lease.compat?.requireCompletedResponse === true,
       onEvent: async (event) => {
         if (isSemanticProviderEvent(event)) timeoutController?.markSemanticOutput?.();
         if (!isTextDeltaEvent(event)) return;
@@ -126,11 +135,13 @@ function createOpenAiResponsesProviderAdapter({
       },
     });
     if (json) {
+      assertCompletedResponse(lease, json);
       const text = readOutputText(json);
       timeoutController?.markSemanticOutput?.();
       return text;
     }
     throwForFailedEvent(events);
+    assertCompletedResponse(lease, [...events].reverse().find((event) => event?.type === "response.completed")?.response);
     const deltaText = events
       .filter((event) => event?.type === "response.output_text.delta" || event?.type === "response.refusal.delta")
       .map((event) => event.delta || "")
@@ -160,8 +171,15 @@ function createOpenAiResponsesProviderAdapter({
   };
 }
 
+function assertCompletedResponse(lease, response) {
+  if (lease.compat?.requireCompletedResponse === true && response?.status !== "completed") {
+    throw createProviderRuntimeError("model_response_contract_invalid");
+  }
+}
+
 function normalizeRequest(compat = {}, body = {}) {
   const normalized = { ...body };
+  if (compat.supportsReasoningEffort === false) delete normalized.reasoning;
   if (compat.maxOutputTokens !== "supported") delete normalized.max_output_tokens;
   if (Array.isArray(body.tools)) normalized.tools = body.tools.map(normalizeOpenAiTool);
   return normalized;
@@ -268,11 +286,11 @@ function hasCanonicalSemanticOutput(payload = {}) {
     )));
 }
 
-async function readTimedProviderResponse(response, { onEvent = null, signal = null, timeoutController = null } = {}) {
+async function readTimedProviderResponse(response, { onEvent = null, signal = null, timeoutController = null, strictCompletion = false } = {}) {
   try {
     return await readProviderResponse(response, {
       onEvent,
-      isTerminalEvent: event => ["response.completed", "response.failed", "error"].includes(event?.type),
+      isTerminalEvent: event => ["response.completed", "response.failed", "error", ...(strictCompletion ? ["response.incomplete"] : [])].includes(event?.type),
       onProviderStreamActivity: () => timeoutController?.markProviderStreamActivity?.(),
     });
   } catch (error) {

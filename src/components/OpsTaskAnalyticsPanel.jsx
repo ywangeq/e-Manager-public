@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { requestOpsRuntimeTaskAnalytics } from "../lib/opsIncidents";
 import { buildOpsTrendSeries, formatOpsElapsed, groupOpsErrorCodes, opsDonutArc, opsSeriesColors } from "../lib/opsTaskAnalytics";
 import "../styles/ops-task-analytics.css";
@@ -14,6 +14,9 @@ export default function OpsTaskAnalyticsPanel({ employees = [] }) {
   const [employeeId, setEmployeeId] = useState("");
   const [metric, setMetric] = useState("submitted");
   const [selectedDate, setSelectedDate] = useState("");
+  const [visibleRange, setVisibleRange] = useState(null);
+  const lastRange = useRef(null);
+  const [rangeState, setRangeState] = useState({ key: "", status: "loading", data: null });
   const [refresh, setRefresh] = useState(0);
   const [state, setState] = useState({ status: "loading", data: null });
   const names = useMemo(() => new Map(employees.map((employee) => [employee.id, employee.name || employee.id])), [employees]);
@@ -27,7 +30,29 @@ export default function OpsTaskAnalyticsPanel({ employees = [] }) {
     return () => { current = false; };
   }, [days, endDate, employeeId, refresh]);
   const data = state.data;
-  const detail = data?.daily.find((day) => day.date === selectedDate) || data?.summary;
+  const retainedRange = data?.daily.some(day => day.date === visibleRange?.startDate) && data?.daily.some(day => day.date === visibleRange?.endDate) ? visibleRange : null;
+  const startDate = retainedRange?.startDate || data?.daily.at(-7)?.date || data?.daily[0]?.date;
+  const rangeEndDate = retainedRange?.endDate || data?.coverage.endDate;
+  const rangeKey = data ? `${data.coverage.sourceAsOf}:${employeeId}:${startDate}:${rangeEndDate}` : "";
+  const fullRange = data && startDate === data.coverage.startDate && rangeEndDate === data.coverage.endDate;
+  useEffect(() => {
+    if (!data || fullRange) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      requestOpsRuntimeTaskAnalytics({ startDate, endDate: rangeEndDate, employeeId })
+        .then((result) => { if (current) setRangeState({ key: rangeKey, status: "ready", data: result }); })
+        .catch(() => { if (current) setRangeState({ key: rangeKey, status: "error", data: null }); });
+    }, 150);
+    return () => { current = false; clearTimeout(timer); };
+  }, [data, fullRange, startDate, rangeEndDate, employeeId, rangeKey]);
+  const onRangeChange = useCallback((range) => {
+    if (!range || lastRange.current?.startDate === range.startDate && lastRange.current?.endDate === range.endDate) return;
+    lastRange.current = range;
+    setVisibleRange(range);
+    setSelectedDate("");
+  }, []);
+  const rangeData = fullRange ? data : rangeState.key === rangeKey ? rangeState.data : null;
+  const detail = selectedDate ? data?.daily.find((day) => day.date === selectedDate) : rangeData?.summary;
   const series = buildOpsTrendSeries(data?.employees, metric, names);
   const employeeOptions = new Map(names);
   for (const row of data?.employees || []) if (!employeeOptions.has(row.employeeId)) employeeOptions.set(row.employeeId, row.employeeId);
@@ -49,27 +74,27 @@ export default function OpsTaskAnalyticsPanel({ employees = [] }) {
         {state.status === "loading" ? <p className="ops-analytics-empty" role="status">正在读取真实任务统计…</p> : null}
         {state.status === "error" ? <p className="ops-analytics-empty" role="alert">每日统计读取失败，请刷新重试。</p> : null}
         {data ? <>
-          <DailyTrend daily={data.daily} series={series} metric={metric} selectedDate={selectedDate} onSelect={setSelectedDate} />
+          <DailyTrend daily={data.daily} series={series} metric={metric} onSelect={setSelectedDate} onRangeChange={onRangeChange} visibleRange={retainedRange} />
           <p className="ops-boundary-note">创建量按创建日期；成功/失败按结束日期，跨日任务分别归属。今日尚未结束；历史任务以当前保留记录为准。</p>
-          <div className="ops-analytics-selection"><strong>{selectedDate || `${data.coverage.startDate} 至 ${data.coverage.endDate}`} · {selectedDate ? "当日明细" : "区间汇总"}</strong>{selectedDate ? <button type="button" onClick={() => setSelectedDate("")}>返回区间汇总</button> : null}<small>以下两图共用此范围和员工筛选</small></div>
-          <div className="ops-analytics-summary" aria-label="所选范围统计">
-            <span>创建 <b>{count(detail.submitted)}</b></span><span>已结束 <b>{count(detail.terminal)}</b></span><span>成功 <b>{count(detail.completed)}</b></span><span>失败 <b>{count(detail.failed)}</b></span><span>阻断 <b>{count(detail.blocked)}</b></span><span>取消 <b>{count(detail.canceled)}</b></span><span>失败率 <b>{percent(detail.failureRate)}</b><small>占已结束任务</small></span>
-          </div>
+          <div className="ops-analytics-selection"><strong>{selectedDate || `${startDate} 至 ${rangeEndDate}`} · {selectedDate ? "当日明细" : "区间汇总"}</strong>{selectedDate ? <button type="button" onClick={() => setSelectedDate("")}>返回区间汇总</button> : null}<small>以下两图共用此范围和员工筛选</small></div>
+          {detail ? <div className="ops-analytics-summary" aria-label="所选范围统计">
+            <span>创建 <b>{count(detail.submitted)}</b></span><span>已结束 <b>{count(detail.terminal)}</b></span><span>成功 <b>{count(detail.completed)}</b></span><span>失败 <b>{count(detail.failed)}</b></span><span>阻断 <b>{count(detail.blocked)}</b></span><span>取消 <b>{count(detail.canceled)}</b></span><span>失败占比 <b>{percent(detail.failureRate)}</b><small>占全部已结束任务，含阻断、取消；与运行评分分母不同</small></span>
+          </div> : <p className="ops-analytics-empty" role={rangeState.key === rangeKey && rangeState.status === "error" ? "alert" : "status"}>{rangeState.key === rangeKey && rangeState.status === "error" ? "区间统计读取失败，请刷新重试。" : "正在读取所选区间统计…"}</p>}
         </> : null}
       </div>
       {detail ? <div className="ops-analytics-distributions">
-        <ErrorDistribution key={`${data.coverage.sourceAsOf}:${selectedDate}`} summary={detail} names={names} />
+        <ErrorDistribution key={`${rangeKey}:${selectedDate}`} summary={detail} names={names} />
         <DurationDistribution duration={detail.duration} />
       </div> : null}
-      {data ? <p className="ops-boundary-note ops-analytics-coverage">仅统计 Runtime 完整任务，不代表模型 HTTP 请求。失败含失败、丢失和超时；阻断与取消单列。{detail.fallbackTimestampCount ? ` ${detail.fallbackTimestampCount} 条缺失或非法结束时间的任务按更新时间归日，耗时不补零。` : ""} 更新于 {new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(new Date(data.coverage.sourceAsOf))}。</p> : null}
+      {detail ? <p className="ops-boundary-note ops-analytics-coverage">仅统计 Runtime 完整任务，不代表模型 HTTP 请求。失败含失败、丢失和超时；阻断与取消单列。{detail.fallbackTimestampCount ? ` ${detail.fallbackTimestampCount} 条缺失或非法结束时间的任务按更新时间归日，耗时不补零。` : ""} 更新于 {new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(new Date((selectedDate ? data : rangeData).coverage.sourceAsOf))}。</p> : null}
     </section>
   );
 }
 
-export function DailyTrend({ daily, series, metric, onSelect, metricLabel = metricLabels[metric], unit = "次" }) {
+export function DailyTrend({ daily, series, metric, onSelect, onRangeChange, visibleRange, metricLabel = metricLabels[metric], unit = "次" }) {
   return <>
-    {!series.length ? <p className="ops-analytics-empty">所选范围暂无{metricLabel}记录。</p> : <OpsInteractiveChart categories={daily.map((day) => day.date)} series={series.map((item) => ({ name: item.label, type: "line", data: item.values, itemStyle: { color: item.color } }))} timeline unit={unit} onSelect={onSelect} label={`每日${metricLabel}，按数字员工区分`} />}
-    <p className="ops-boundary-note">点击图例显示或隐藏员工；拖动底部滑块平移、拖动两端缩放。图内滚轮平移，Ctrl + 滚轮缩放。缩放仅改变图表显示范围；下方区间汇总为已加载30天，点击数据点可查看当日分布。</p>
+    {!series.length ? <p className="ops-analytics-empty">所选范围暂无{metricLabel}记录。</p> : <OpsInteractiveChart categories={daily.map((day) => day.date)} series={series.map((item) => ({ name: item.label, type: "line", data: item.values, itemStyle: { color: item.color } }))} timeline unit={unit} onSelect={onSelect} onRangeChange={onRangeChange} initialRange={visibleRange} label={`每日${metricLabel}，按数字员工区分`} />}
+    <p className="ops-boundary-note">点击图例显示或隐藏员工；拖动底部滑块平移、拖动两端缩放。图内滚轮平移，Ctrl + 滚轮缩放。{onRangeChange ? "下方统计与两图随时间区间同步更新，点击数据点可查看当日分布。" : "点击数据点可查看当日分布。"}</p>
   </>;
 }
 

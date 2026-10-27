@@ -20,7 +20,7 @@ export function MarkdownMessage({ content, onOpenLink }) {
         skipHtml
         urlTransform={safeExternalUrl}
         components={{
-          a: ({ href, children }) => href ? (
+          a: ({ href, children }) => href && onOpenLink ? (
             <button type="button" className="inline-link" onClick={() => onOpenLink(href)}>
               <LinkSimple size={13} aria-hidden="true" />
               <span>{children}</span>

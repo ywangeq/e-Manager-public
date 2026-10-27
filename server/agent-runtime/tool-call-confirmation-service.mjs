@@ -43,6 +43,7 @@ function createToolCallConfirmationService({ now = () => Date.now(), repository 
           reason: "tool_call_confirmation_verified",
           nextGate: "本次 Tool 调用已通过一次性结构化确认。",
           confirmationId: requestedId,
+          approvalValidBefore: new Date(confirmationRetentionDeadline(record)).toISOString(),
         };
       }
     }

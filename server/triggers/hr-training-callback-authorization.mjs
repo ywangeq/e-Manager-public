@@ -15,7 +15,7 @@ function isAllowedHrTrainingUrl(value, originEnvName) {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.username || url.password || url.hash) return false;
     const configuredOrigin = hrTrainingUrlOrigin(readEnvironment(originEnvName) || "");
-    return configuredOrigin === "https://training.smoa.cc" && url.origin === configuredOrigin;
+    return Boolean(configuredOrigin) && configuredOrigin.startsWith("https://") && url.origin === configuredOrigin;
   } catch {
     return false;
   }

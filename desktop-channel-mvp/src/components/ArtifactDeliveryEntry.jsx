@@ -1,9 +1,12 @@
+import { MarkdownMessage } from "./MarkdownMessage.jsx";
 import { useEffect, useRef, useState } from "react";
 import { ArrowClockwise, ArrowSquareOut, CaretDown, SpinnerGap } from "@phosphor-icons/react";
 import "./artifact-delivery.css";
 
 export function ArtifactDeliveryEntry({ gate, inline = false, onDeliverArtifact, onInspectArtifact }) {
   const [artifact, setArtifact] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const previewGeneration = useRef(0);
   const [operation, setOperation] = useState("");
   const [notice, setNotice] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
@@ -15,6 +18,8 @@ export function ArtifactDeliveryEntry({ gate, inline = false, onDeliverArtifact,
     const current = ++generation.current;
     const active = () => generation.current === current;
     setArtifact(null);
+    setPreview(null);
+    previewGeneration.current += 1;
     setNotice("");
     setOperation(gate?.ready ? "inspect" : "");
     async function synchronize() {
@@ -45,6 +50,8 @@ export function ArtifactDeliveryEntry({ gate, inline = false, onDeliverArtifact,
   async function deliver(action) {
     if (!gate?.ready || !artifact || operation) return;
     const current = generation.current;
+    setPreview(null);
+    previewGeneration.current += 1;
     setOperation(action);
     setNotice("");
     try {
@@ -61,6 +68,33 @@ export function ArtifactDeliveryEntry({ gate, inline = false, onDeliverArtifact,
     }
   }
 
+  async function togglePreview() {
+    if (preview !== null || operation === "preview") {
+      previewGeneration.current += 1;
+      setPreview(null);
+      setOperation("");
+      return;
+    }
+    if (!gate?.ready || !artifact || operation) return;
+    const current = generation.current;
+    const request = ++previewGeneration.current;
+    const active = () => generation.current === current && previewGeneration.current === request;
+    setPreview(null);
+    setNotice("");
+    setOperation("preview");
+    try {
+      const result = await callbacks.current.onDeliverArtifact?.({ ...gate, action: "preview" });
+      if (!active()) return;
+      if (result?.ok && result.preview?.format === "markdown" && typeof result.preview.content === "string") setPreview(result.preview.content);
+      else setNotice(artifactDeliveryFailureLabel(result?.status));
+    } catch {
+      if (active()) setNotice(artifactDeliveryFailureLabel("service_unavailable"));
+    } finally {
+      if (active()) setOperation("");
+    }
+  }
+
+  const canPreview = artifact && ["text/markdown", "text/plain"].includes(artifact.mimeType) && /\.(md|markdown)$/i.test(artifact.fileName);
   const landed = artifact?.localAvailability === "landed";
   const primaryAction = artifact?.canOpen ? "open" : "reveal";
   const primaryActionLabel = artifact?.canOpen ? "打开文件" : "在文件夹中显示";
@@ -89,6 +123,7 @@ export function ArtifactDeliveryEntry({ gate, inline = false, onDeliverArtifact,
             : !gate?.ready ? "等待任务完成" : operation === "inspect" ? "加载中" : notice ? "加载失败" : "等待文件信息"}</small>
         </div>
         <div className="artifact-delivery-actions">
+          {canPreview ? <button type="button" aria-expanded={preview !== null} disabled={Boolean(operation && operation !== "preview")} onClick={togglePreview}>{operation === "preview" ? "取消预览" : preview !== null ? "收起预览" : "预览"}</button> : null}
           {artifact ? <details className="artifact-open-menu">
             <summary title="选择打开方式"><ArrowSquareOut size={14} />打开方式<CaretDown size={12} /></summary>
             <div>
@@ -102,6 +137,7 @@ export function ArtifactDeliveryEntry({ gate, inline = false, onDeliverArtifact,
         </div>
         {notice ? <small className="artifact-delivery-notice">{notice}</small> : null}
       </div>
+      {preview !== null ? <section className="artifact-markdown-preview" aria-label={`${artifact.fileName} 预览`} tabIndex={0}><MarkdownMessage content={preview} /></section> : null}
     </section>
   );
 }
@@ -115,6 +151,9 @@ function formatArtifactSize(value) {
 
 function artifactDeliveryFailureLabel(status) {
   return ({
+    preview_not_supported: "此类型请使用系统打开",
+    preview_too_large: "文件超过 1 MB，请使用系统打开查看全文",
+    preview_invalid_text: "文件不是有效的 UTF-8 文本，请使用系统打开",
     access_denied: "当前身份无权交付",
     authentication_changed: "账号状态已变化，请重试",
     authentication_required: "登录已失效，请重新认证",

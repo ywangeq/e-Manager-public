@@ -5,6 +5,7 @@ import { statusClass } from "../lib/consoleCatalog";
 import MetricCard from "./MetricCard";
 
 const providerLabels = {
+  aihub: "AI Hub",
   codex: "Codex",
   minimax: "MiniMax",
   smoreai: "公司内部模型",
@@ -258,7 +259,7 @@ export default function SystemManagement({ session }) {
     <section className="view-stack">
       <div className="metrics-grid">
         <MetricCard label="模型连接" value={connections.length} detail="Route 与凭证分离" />
-        <MetricCard label="供应商" value={counts.providers} detail="Codex / 公司内部模型 / MiniMax" />
+        <MetricCard label="供应商" value={counts.providers} detail="已登记的模型供应商" />
         <MetricCard label="已验证连接" value={counts.healthy} detail="Provider 能力检查" />
         <MetricCard label="Worker 总量" value={counts.totalWorkerSlots} detail="按 Worker Pool 分配" />
         <MetricCard label="专属保留" value={counts.reservedWorkerSlots} detail="不占共享额度" />

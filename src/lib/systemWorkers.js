@@ -2,6 +2,7 @@ import { aiModelCatalog, aiModelLevels, aiProviderRoutes, preReviewWorkers } fro
 import { departmentNameById } from "./consoleCatalog";
 
 const providerLabels = {
+  aihub: "AI Hub",
   codex: "Codex",
   minimax: "MiniMax",
   smoreai: "公司内部模型",
@@ -108,13 +109,24 @@ export function schedulePresetValue(schedule) {
   return schedulePresets.some((preset) => preset.value === schedule) ? schedule : "custom";
 }
 
-export function modelOptionsForProvider(provider) {
-  return aiModelCatalog.filter((model) => model.provider === provider);
+export function isProviderRouteSelectable(route) {
+  return route.enabled !== false && !["disabled", "retired", "planned"].includes(route.health);
 }
 
-export function levelOptionsForModel(modelName) {
-  const model = aiModelCatalog.find((item) => item.model === modelName);
-  if (!model) return aiModelLevels;
+export function providerOptionsForCatalog(modelCatalog = [], providerRoutes = []) {
+  return [...new Set(providerRoutes
+    .filter(isProviderRouteSelectable)
+    .filter((route) => modelCatalog.some((model) => model.provider === route.provider && !model.selectionUnavailableReason && (!model.providerRouteId || model.providerRouteId === route.id)))
+    .map((route) => route.provider))].sort();
+}
+
+export function modelOptionsForProvider(provider, modelCatalog = aiModelCatalog) {
+  return modelCatalog.filter((model) => model.provider === provider && !model.selectionUnavailableReason);
+}
+
+export function levelOptionsForModel(modelName, provider, modelCatalog = aiModelCatalog) {
+  const model = modelCatalog.find((item) => item.model === modelName && (!provider || item.provider === provider));
+  if (!model) return provider ? [] : aiModelLevels;
   return aiModelLevels.filter((level) => model.supportedLevelIds.includes(level.id));
 }
 

@@ -1,3 +1,4 @@
+import EmployeeSchedulePermissionSelect from "./employee-config/EmployeeSchedulePermissionSelect";
 import {
   Activity,
   Apple,
@@ -102,6 +103,7 @@ export default function DigitalEmployeeOverview({
   isSystemAdmin = false,
   session = null,
   onDesktopAvailabilityChange = null,
+  onSchedulePermissionChange = null,
   onFeishuApplicationChange = null,
   onOpenAccessReview = null,
   pendingAccessRequestCount = 0,
@@ -236,6 +238,7 @@ export default function DigitalEmployeeOverview({
               <th>能力</th>
               <th>飞书申请</th>
               <th>桌面端可用</th>
+              <th className="employee-schedule-permission-column">定时权限</th>
               <th>Channels</th>
               <th>Skills</th>
               <th>质量</th>
@@ -301,6 +304,11 @@ export default function DigitalEmployeeOverview({
                       compact
                     />
                   </td>
+                  <td className="employee-schedule-permission-column">
+                    <EmployeeSchedulePermissionSelect employee={row.employee}
+                      editable={Boolean(isSystemAdmin || session?.role === "admin" || session?.permissions?.includes("system:*") || session?.permissions?.includes("digital-employees:*"))}
+                      onChange={onSchedulePermissionChange ? (scope, revision) => onSchedulePermissionChange(row.employee.id, scope, revision) : null} />
+                  </td>
                   <td>
                     <DigitalEmployeeTagButtons
                       items={row.channels}
@@ -336,7 +344,7 @@ export default function DigitalEmployeeOverview({
               ))
             ) : (
               <tr>
-                <td colSpan={11}>
+                <td colSpan={12}>
                   <div className="digital-employee-empty">
                     <strong>没有匹配的数字员工</strong>
                     <span>切换员工级别，或调整 Channels 后再查看。</span>

@@ -16,6 +16,7 @@ export function createGroupPublishedArtifactToolExecutor({
   taskArtifactService,
   taskRepository,
   authorizeSourceStep = null,
+  authorizeSourceArtifact = null,
   actor,
   session = null,
   task,
@@ -57,6 +58,7 @@ export function createGroupPublishedArtifactToolExecutor({
   }
 
   async function sources(current) {
+    if (current.questionId) return [];
     let rework;
     try {
       rework = readGroupReworkSource({ groups: taskRepository.groups, actor,
@@ -89,18 +91,21 @@ export function createGroupPublishedArtifactToolExecutor({
             continue;
           }
         }
-        result.push(...taskRepository.listArtifacts({ tenantScope: actor.tenantScope, taskId: sourceTask.taskId })
+        const artifacts = taskRepository.listArtifacts({ tenantScope: actor.tenantScope, taskId: sourceTask.taskId })
           .filter((artifact) => artifact?.expiresAt && Date.parse(artifact.expiresAt) > Date.now())
-          .slice(0, MAX_LIST).map((artifact) => ({ artifact, sourceTask, sourceStep, binding, sourceRunId: round.run.runId })));
+          .slice(0, MAX_LIST);
+        result.push(...artifacts.map(artifact => ({ artifact, sourceTask, sourceStep, binding, sourceRunId: round.run.runId })));
       }
     }
     return result;
   }
+  const authorizedEvidence = source => !source.artifact.fileName.startsWith("group-consultation-") ||
+    (typeof authorizeSourceArtifact === "function" && authorizeSourceArtifact(source));
 
   function inputGrants(current) {
     const step = current.plan.steps.find(item => item.stepId === current.stepId);
     if (!step) throw groupContractError("group_execution_context_changed");
-    return (step.inputArtifactIds || []).map(grantId => {
+    return (current.questionId ? current.dependencyRefs.map(ref=>ref.refId) : step.inputArtifactIds || []).map(grantId => {
       groupId(grantId);
       if (!current.plan.resourceScope?.includes(grantId) || typeof taskRepository.readReusableArtifactGrant !== "function") throw groupContractError("group_artifact_not_available");
       const record = taskRepository.readReusableArtifactGrant({ ...actor, grantId, now: new Date() });
@@ -150,6 +155,9 @@ export function createGroupPublishedArtifactToolExecutor({
       let available = await sources(current);
       if (toolCall.name === LIST_NAME) {
         available = await sources(await authorizeCurrent());
+        const authorized = [];
+        for (const source of available) if (await authorizedEvidence(source) === true) authorized.push(source);
+        available = authorized;
         await authorizeCurrent();
         if (signal?.aborted) return blocked("agent_turn_canceled");
         const safe = { ok: true, status: "group_artifacts_listed", toolId: "group-published-artifacts", reusableInputs: inputGrants(current).map(({ grant, artifact }) => ({ grantId: grant.grantId, fileName: artifact.fileName, mimeType: artifact.mimeType, sizeBytes: artifact.sizeBytes, expiresAt: grant.expiresAt })), artifacts: available.map(({ artifact, sourceStep, sourceRunId }) => ({
@@ -162,6 +170,7 @@ export function createGroupPublishedArtifactToolExecutor({
       const artifactId = String(toolCall.arguments?.artifactId || "").trim();
       const source = available.find((item) => item.artifact.artifactId === artifactId);
       if (!source) return blocked("group_artifact_not_available");
+      if (await authorizedEvidence(source) !== true) return blocked("group_artifact_not_available");
       if (!["text/plain", "text/markdown"].includes(source.artifact.mimeType)) return blocked("group_artifact_type_unsupported");
       const resolved = await taskArtifactService.resolveDownload({
         tenantScope: actor.tenantScope, taskId: source.sourceTask.taskId, artifactId,
@@ -181,6 +190,7 @@ export function createGroupPublishedArtifactToolExecutor({
       await checked.handle.close();
       if (checked.artifact.artifactId !== resolved.artifact.artifactId || checked.artifact.taskId !== resolved.artifact.taskId ||
           checked.artifact.sha256 !== resolved.artifact.sha256) return blocked("group_artifact_not_available");
+      if (await authorizedEvidence(source) !== true || signal?.aborted) return blocked("group_artifact_not_available");
       if (!(await sources(await authorizeCurrent())).some(item => item.artifact.artifactId === artifactId &&
           item.sourceTask.taskId === source.sourceTask.taskId) || signal?.aborted) return blocked("group_artifact_not_available");
       const safe = { ok: true, status: "group_artifact_read", toolId: "group-published-artifacts", artifactId,

@@ -3,6 +3,10 @@ import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { assertGovernanceAssetsRetained } from "./system-import-asset-integrity.mjs";
 
+export const SYSTEM_IMPORT_COLLECTIONS = ["importJobs", "skillEmployeeReviews", "mvpSkillPublications", "publishedBusinessSkills",
+      "runtimeSkillProjections", "digitalEmployeeReviews", "mvpDigitalEmployeeStates", "catalogSkillReviewStates",
+      "agentPreReviewExecutions", "agentPreReviewQualityEvents"];
+
 const storeRevision = bytes => createHash("sha256").update(bytes).digest("hex");
 export function loadSystemImportStore(storePath) {
   if (!storePath) return {};
@@ -13,9 +17,7 @@ export function loadSystemImportStore(storePath) {
     if (!Buffer.from(text).equals(raw)) throw new Error("system_import_store_invalid_encoding");
     const parsed = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("system_import_store_invalid");
-    const collections = ["importJobs", "skillEmployeeReviews", "mvpSkillPublications", "publishedBusinessSkills",
-      "runtimeSkillProjections", "digitalEmployeeReviews", "mvpDigitalEmployeeStates", "catalogSkillReviewStates",
-      "agentPreReviewExecutions", "agentPreReviewQualityEvents"];
+    const collections = SYSTEM_IMPORT_COLLECTIONS;
     // Existing v1 stores may omit later-added collections, but a present malformed
     // collection or an unrecognized envelope is never a valid empty store.
     if ((parsed.version !== undefined && parsed.version !== "system-import-state.v1") ||
@@ -171,7 +173,7 @@ export function restoreSystemImportSnapshot({
   });
 }
 
-function normalizeSystemImportStoreState(state = {}) {
+export function normalizeSystemImportStoreState(state = {}) {
   return {
     importJobs: plainObject(state.importJobs),
     skillEmployeeReviews: plainObject(state.skillEmployeeReviews),

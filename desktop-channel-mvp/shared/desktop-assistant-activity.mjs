@@ -23,14 +23,17 @@ export function createAssistantTaskStreamParser(onTask = () => {}) {
 export function createDesktopSandboxBindingStreamParser(onBinding = () => {}) {
   return createSseStreamParser((eventName, value) => {
     if (eventName !== "device-sandbox-binding" || !plainObject(value)) return;
-    const allowedFields = new Set(["contractVersion", "taskId", "taskInputDigest", "workspaceInputDigest"]);
+    const continuation = value.contractVersion === "device-sandbox-task-material-binding.v2";
+    const allowedFields = new Set(["contractVersion", "taskId", "taskInputDigest", "workspaceInputDigest", ...(continuation ? ["sourceTaskId"] : [])]);
     if (Object.keys(value).some((field) => !allowedFields.has(field)) ||
-      value.contractVersion !== "device-sandbox-task-material-binding.v1") return;
+      !["device-sandbox-task-material-binding.v1", "device-sandbox-task-material-binding.v2"].includes(value.contractVersion)) return;
     const taskId = cleanTaskId(value.taskId);
     const taskInputDigest = cleanSha256(value.taskInputDigest);
     const workspaceInputDigest = cleanSha256(value.workspaceInputDigest);
+    const sourceTaskId = continuation ? cleanTaskId(value.sourceTaskId) : "";
+    if (continuation && (!sourceTaskId || sourceTaskId === taskId)) return;
     if (taskId && taskInputDigest && workspaceInputDigest) {
-      onBinding({ taskId, taskInputDigest, workspaceInputDigest });
+      onBinding({ taskId, taskInputDigest, workspaceInputDigest, ...(continuation ? { sourceTaskId } : {}) });
     }
   });
 }

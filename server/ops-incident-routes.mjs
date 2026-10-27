@@ -8,6 +8,7 @@ const CANDIDATE_CONTRACT_VERSION = "ops-incident-candidate.v1";
 const MAX_INCIDENTS = 500;
 const FAILURE_STATUSES = new Set(["failed", "lost", "timed_out"]);
 const GOVERNANCE_STATUSES = new Set(["blocked", "rejected"]);
+const ACTIVE_STATUSES = new Set(["queued", "running", "waiting"]);
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,159}$/;
 
 export function createOpsIncidentHandlers({
@@ -84,7 +85,7 @@ export function createOpsIncidentHandlers({
       let window;
       let employeeId;
       try {
-        window = opsAnalyticsWindow({ days: url.searchParams.get("days") || 7, endDate: url.searchParams.get("endDate") || "" });
+        window = opsAnalyticsWindow({ days: url.searchParams.get("days") || 7, startDate: url.searchParams.get("startDate") || "", endDate: url.searchParams.get("endDate") || "" });
         employeeId = optionalToken(url.searchParams.get("employeeId"), "employeeId");
       } catch {
         return sendJson(res, 400, { ok: false, error: "ops_analytics_filter_invalid" });
@@ -93,7 +94,7 @@ export function createOpsIncidentHandlers({
         return sendJson(res, 503, { ok: false, error: "ops_analytics_unavailable" });
       }
       return sendJson(res, 200, { ok: true, ...runtimeTaskRepository.summarizeOpsRuntimeTaskAnalytics({
-        tenantScope: configuredTenantScope, days: window.days, endDate: window.endDate, asOf: window.sourceAsOf, employeeId,
+        tenantScope: configuredTenantScope, days: window.days, startDate: window.startDate, endDate: window.endDate, asOf: window.sourceAsOf, employeeId,
       }) });
     }
     const days = boundedInteger(url.searchParams.get("days"), 1, 7, 7);
@@ -264,13 +265,15 @@ function runtimeSummaryResponse({ sourceAsOf, summaries, windowDays }) {
     const key = `${item.employeeId}\0${item.employeeVersion}`;
     const current = rows.get(key) || {
       employeeId: item.employeeId, employeeVersion: item.employeeVersion, taskCount: 0,
-      completedCount: 0, failedCount: 0, blockedCount: 0, activeCount: 0, latestTaskAt: "",
+      completedCount: 0, failedCount: 0, blockedCount: 0, canceledCount: 0, activeCount: 0, latestTaskAt: "",
     };
     current.taskCount += item.taskCount;
     if (item.status === "completed") current.completedCount += item.taskCount;
     else if (FAILURE_STATUSES.has(item.status)) current.failedCount += item.taskCount;
     else if (GOVERNANCE_STATUSES.has(item.status)) current.blockedCount += item.taskCount;
-    else current.activeCount += item.taskCount;
+    else if (item.status === "canceled") current.canceledCount += item.taskCount;
+    else if (ACTIVE_STATUSES.has(item.status)) current.activeCount += item.taskCount;
+    else throw new TypeError("ops_runtime_task_status_invalid");
     if (!current.latestTaskAt || item.latestTaskAt > current.latestTaskAt) current.latestTaskAt = item.latestTaskAt;
     rows.set(key, current);
   }
@@ -278,7 +281,7 @@ function runtimeSummaryResponse({ sourceAsOf, summaries, windowDays }) {
     ok: true,
     contractVersion: RUNTIME_SUMMARY_CONTRACT_VERSION,
     summaries: [...rows.values()].sort((left, right) => left.employeeId.localeCompare(right.employeeId)),
-    coverage: { sourceAsOf, taskAuthority: "canonical_execution_task", windowDays, mayBeTruncated: false },
+    coverage: { sourceAsOf, taskAuthority: "canonical_execution_task", windowDays, windowField: "updated_at", mayBeTruncated: false },
     privacyBoundary: "仅返回按员工和版本聚合的任务状态计数与最近时间；不返回任务正文、会话、Prompt、工具数据或原始异常。",
   };
 }

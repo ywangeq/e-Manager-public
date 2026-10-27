@@ -23,7 +23,7 @@ export function createDesktopDeviceTools({ context, available, createAdapters, r
         actorContext: () => ({ key: current.actorKey, version: current.actorVersion }),
         isExpectedActor: () => revision === generation && same(current),
         onCompleted: value => { if (revision === generation && same(current)) onCompleted?.(current, value); },
-        onFailed: claim => { if (revision === generation && same(current)) onFailed?.(current, claim); },
+        onFailed: (claim, code) => { if (revision === generation && same(current)) onFailed?.(current, claim, code); },
         onDiagnostic,
       });
       active = { context: current, client };

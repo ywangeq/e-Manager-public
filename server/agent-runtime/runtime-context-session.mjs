@@ -314,6 +314,7 @@ async function recordRuntimeConversationInput({
   userText = "",
   outputFormat = null,
   executionBudget = null,
+  localScheduleContext = null,
 } = {}) {
   if (source?.authority !== "session_foundation") throw runtimeContextError("session_foundation_source_required");
   const repository = source.sessionRepository;
@@ -326,7 +327,7 @@ async function recordRuntimeConversationInput({
   if (expectedSessionId && session.sessionId !== expectedSessionId) throw runtimeContextError("session_route_mismatch");
   return repository.appendTranscriptEntry({
     commitGuard,
-    entry: { type: "message", message: { role: "user", content: text, ...(outputFormat ? { outputFormat } : {}), ...(executionBudget ? { executionBudget } : {}) } },
+    entry: { type: "message", message: { role: "user", content: text, ...(localScheduleContext ? {localScheduleContext} : {}), ...(outputFormat ? { outputFormat } : {}), ...(executionBudget ? { executionBudget } : {}) } },
     expectedRevision: session.revision,
     extendsInteraction: true,
     idempotencyKey: idempotencyKey(stableTurnId, "message:user"),

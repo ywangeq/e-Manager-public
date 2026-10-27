@@ -27,6 +27,7 @@ function createExecutionTaskWorkerPump({
   assertRepository(repository);
   const jobs = new Map();
   const activeDispatches = new Map();
+  const inFlightTaskIds = new Set();
   const activeAbortControllers = new Map();
   let closed = false;
   let dispatchLoopPromise = null;
@@ -67,7 +68,7 @@ function createExecutionTaskWorkerPump({
           job.resolve({ settled: false, task: current, value: null });
           return;
         }
-        if (current.status === "queued" && isEmployeeQueueHead(current)) {
+        if (current.status === "queued" && !inFlightTaskIds.has(current.taskId) && !activeDispatches.has(current.taskId) && isEmployeeQueueHead(current)) {
           const claimed = repository.claimNext({
             tenantScope,
             workerIdDigest,
@@ -77,6 +78,7 @@ function createExecutionTaskWorkerPump({
             maxActorLeases,
             maxEmployeeLeases,
             resolveMaxEmployeeLeases,
+            excludedTaskIds: [...new Set([...inFlightTaskIds, ...activeDispatches.keys()])],
             now: now(),
           });
           if (claimed?.taskId === current.taskId) {
@@ -117,6 +119,7 @@ function createExecutionTaskWorkerPump({
         maxActorLeases,
         maxEmployeeLeases,
         resolveMaxEmployeeLeases,
+        excludedTaskIds: [...new Set([...inFlightTaskIds, ...activeDispatches.keys()])],
         now: now(),
       });
       if (!claimed) {
@@ -169,6 +172,16 @@ function createExecutionTaskWorkerPump({
   }
 
   async function runClaimed(claimed, run) {
+    inFlightTaskIds.add(claimed.taskId);
+    try {
+      return await runClaimedDispatch(claimed, run);
+    } finally {
+      inFlightTaskIds.delete(claimed.taskId);
+      wake();
+    }
+  }
+
+  async function runClaimedDispatch(claimed, run) {
     let heartbeat = null;
     let taskDeadlineTimer = null;
     let ownershipLost = false;

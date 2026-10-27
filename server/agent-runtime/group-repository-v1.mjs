@@ -283,7 +283,7 @@ export function createGroupRepository({ database, submitTaskInTransaction, cance
       }
       if (run.casRevision !== expectedRevision) throw groupContractError("group_revision_conflict");
       if (run.cancelRequested || run.activation !== "active") throw groupContractError("group_run_inactive");
-      if (run.stepBindings.length >= plan.budget.maxSteps) throw groupContractError("group_budget_exceeded");
+      if (run.stepBindings.length + listQuestions(actor,runId).filter(q=>q.execution).length >= plan.budget.maxSteps) throw groupContractError("group_budget_exceeded");
       const tasks = run.stepBindings.map(b => readTask(b.taskId, run.tenantScope));
       if (tasks.some(task => !task)) throw groupContractError("group_integrity_invalid");
       if (tasks.some(task => readEffects({tenantScope:run.tenantScope, taskId:task.taskId})?.effectState === "reconcile_required")) throw groupContractError("group_reconcile_required");
@@ -306,6 +306,9 @@ export function createGroupRepository({ database, submitTaskInTransaction, cance
       if (run.cancelRequested) return run;
       if (run.casRevision !== expectedRevision) throw groupContractError("group_revision_conflict");
       for (const binding of run.stepBindings) cancelTaskInTransaction({tenantScope:run.tenantScope, taskId:binding.taskId, reasonCode:"group_cancel_requested"});
+      for (const question of listQuestions(actor, runId)) {
+        if (question.execution) cancelTaskInTransaction({tenantScope:run.tenantScope, taskId:question.execution.recipientTaskId, reasonCode:"group_cancel_requested"});
+      }
       return updateRunInTransaction(actor, run, expectedRevision, {cancelRequested:true, activation:"closed"});
     });
   }
@@ -330,13 +333,111 @@ export function createGroupRepository({ database, submitTaskInTransaction, cance
     return transaction(() => {
       const question = read(actor, "question", questionId);
       if (!question) throw groupContractError("group_question_not_found");
+      if (question.execution) {
+        const run = requireRun(actor, question.runId);
+        if (run.cancelRequested || run.activation !== "active" || Date.parse(question.deadline) <= Date.parse(now)) throw groupContractError("group_question_revision_conflict");
+      }
       if (question.casRevision !== expectedRevision || question.status !== "open") throw groupContractError("group_question_revision_conflict");
       const updated = normalizeGroupQuestion({ ...question, messageId: groupId(messageId), replyTo: question.questionId, answerRef, status: "answered", casRevision: expectedRevision + 1 });
-      const result = database.prepare(`UPDATE group_metadata SET content_json=?, revision=?, creation_digest=?
+      const result = database.prepare(`UPDATE group_metadata SET content_json=?, revision=?
         WHERE tenant_scope=? AND actor_issuer=? AND actor_subject_digest=? AND entity_kind='question' AND entity_id=? AND entity_version=0 AND revision=?`).run(
-        JSON.stringify(updated), updated.casRevision, groupContentDigest(updated), ...scopeArgs(actor), question.questionId, expectedRevision);
+        JSON.stringify(updated), updated.casRevision, ...scopeArgs(actor), question.questionId, expectedRevision);
       if (result.changes !== 1) throw groupContractError("group_question_revision_conflict");
       return read(actor, "question", question.questionId);
+    });
+  }
+
+  function listQuestions(actor, runId) {
+    groupId(runId);
+    return database.prepare(`SELECT * FROM group_metadata WHERE tenant_scope=? AND actor_issuer=? AND actor_subject_digest=?
+      AND entity_kind='question' AND json_extract(content_json,'$.runId')=? ORDER BY rowid LIMIT 17`)
+      .all(...scopeArgs(actor), runId).map(decode);
+  }
+  function submitConsultation({ actor, question: input, submission }) {
+    return transaction(() => {
+      const question = normalizeGroupQuestion(input), run = requireRun(actor, question.runId);
+      assertGroupScope(question, actor); assertGroupScope(submission, actor);
+      const plan = read(actor, "plan", run.planId, run.planRevision);
+      const group = read(actor, "version", run.groupId, run.groupVersion);
+      const binding = run.stepBindings.find(item => item.stepId === question.senderStepId);
+      const step = plan?.steps.find(item => item.stepId === question.senderStepId);
+      const e = question.execution;
+      if (!e || !binding || !step || question.recipientKind !== "employee" || question.status !== "open" || question.casRevision !== 0 ||
+        run.planRevision !== question.planRevision || plan.instructionRevision !== question.instructionRevision ||
+        binding.taskId !== e.senderTaskId || step.employeeId === question.recipientEmployeeId ||
+        !group?.members.some(member => member.employeeId === question.recipientEmployeeId && member.employeeVersion === e.recipientEmployeeVersion)) throw groupContractError("group_question_recipient_invalid");
+      const key = groupContentDigest({ ...groupScope(actor), runId:run.runId, senderTaskId:binding.taskId, toolCallId:e.toolCallId });
+      if (question.questionId !== `question_${key}` || question.messageId !== key || submission.taskId !== `consult_${key}` ||
+        e.recipientTaskId !== submission.taskId || submission.idempotencyKey !== key || submission.taskType !== "group_consultation" ||
+        submission.submissionScope !== `group:${run.runId}` || submission.sourceSystemId !== "group_studio" || submission.sessionId != null ||
+        submission.employeeId !== question.recipientEmployeeId || submission.employeeVersion !== e.recipientEmployeeVersion ||
+        submission.inputDigest !== groupContentDigest(question) || groupContentDigest(submission.executionInputRef) !== groupContentDigest(question.bodyRef)) throw groupContractError("group_task_binding_invalid");
+      if(question.followupOf){
+        const prior=read(actor,"question",question.followupOf.questionId);
+        if(!prior?.execution || !["answered","processed"].includes(prior.status) || prior.runId!==question.runId ||
+          prior.planRevision!==question.planRevision || prior.instructionRevision!==question.instructionRevision || prior.senderStepId!==question.senderStepId ||
+          prior.execution.senderTaskId!==e.senderTaskId || prior.recipientEmployeeId!==question.recipientEmployeeId ||
+          groupContentDigest(prior.answerRef)!==groupContentDigest(question.followupOf.answerRef))throw groupContractError("group_question_reply_invalid");
+      }
+      const existing = read(actor, "question", question.questionId);
+      if (existing) { const stored = put(actor, "question", question); return { question:stored, ...submitTaskInTransaction(submission) }; }
+      if (run.cancelRequested || run.activation !== "active") throw groupContractError("group_run_inactive");
+      const sender = readTask(binding.taskId, run.tenantScope);
+      if (sender?.status !== "running" || sender.cancelRequested) throw groupContractError("group_execution_task_inactive");
+      const questions = listQuestions(actor, run.runId);
+      // The adopted plan owns consultation capacity; there is no extra one-per-Run cap.
+      if (questions.length >= plan.budget.maxQuestions || run.stepBindings.length + questions.length >= plan.budget.maxSteps) throw groupContractError("group_budget_exceeded");
+      if (!question.contextArtifactIds.every(id => step.inputArtifactIds.includes(id))) throw groupContractError("group_artifact_not_available");
+      const effects = readEffects({tenantScope:run.tenantScope,taskId:sender.taskId});
+      if (effects?.effectState === "reconcile_required") throw groupContractError("group_reconcile_required");
+      const stored = put(actor,"question",question);
+      return { question:stored, ...submitTaskInTransaction(submission) };
+    });
+  }
+  function updateQuestionInputs({actor,questionId,message=null,status=null,messageIds=[],ownership=null,close=false}) {
+    return transaction(()=>{
+      const q=read(actor,"question",questionId), run=q && requireRun(actor,q.runId);
+      const source=q?.execution && readTask(q.execution.senderTaskId,actor.tenantScope);
+      const target=q?.execution && readTask(q.execution.recipientTaskId,actor.tenantScope);
+      if(!q || !source || !target || run.cancelRequested || run.activation!=="active" ||
+        source.cancelRequested || EXECUTION_TASK_TERMINAL_STATUSES.includes(source.status) || target.cancelRequested ||
+        run.planRevision!==q.planRevision || Date.parse(q.deadline)<=Date.now())throw groupContractError("group_execution_task_inactive");
+      const messages=(q.messages||[]).map(item=>({...item}));
+      const existing=message && messages.find(item=>item.messageId===message.messageId);
+      if(existing){if(groupContentDigest(existing.bodyRef)!==groupContentDigest(message.bodyRef))throw groupContractError("group_idempotency_conflict");return q;}
+      if(q.status!=="open" || EXECUTION_TASK_TERMINAL_STATUSES.includes(target.status))throw groupContractError("group_execution_task_inactive");
+      if(message){
+        if(q.inputClosed)throw groupContractError("group_consultation_input_closed");
+        messages.push({...message,status:"queued"});
+      }else{
+        if(target.status!=="running" || !ownership || ["leaseId","workerIdDigest","fencingToken"].some(key=>target.lease?.[key]!==ownership[key]) ||
+          Date.parse(target.lease.expiresAt)<=Date.now())throw groupContractError("group_authorization_denied");
+        if(close && messages.some(item=>item.status!=="processed"))return false;
+        if(!close && !["delivered","processed"].includes(status))throw groupContractError("group_field_unsupported");
+        if(messageIds.some(id=>!messages.some(item=>item.messageId===id)))throw groupContractError("group_question_not_found");
+        for(const item of messages)if(messageIds.includes(item.messageId) && (status==="processed" || item.status==="queued"))item.status=status;
+      }
+      if(!message && (close ? q.inputClosed : messages.every((item,index)=>item.status===(q.messages||[])[index].status)))return close?true:q;
+      const updated=normalizeGroupQuestion({...q,messages,...(close?{inputClosed:true}:{}),casRevision:q.casRevision+1});
+      database.prepare(`UPDATE group_metadata SET content_json=?,revision=? WHERE tenant_scope=? AND actor_issuer=? AND actor_subject_digest=? AND entity_kind='question' AND entity_id=? AND entity_version=0 AND revision=?`)
+        .run(JSON.stringify(updated),updated.casRevision,...scopeArgs(actor),q.questionId,q.casRevision);
+      return close?true:read(actor,"question",q.questionId);
+    });
+  }
+  function processQuestion({actor, questionId, expectedRevision}) {
+    return transaction(() => {
+      const q = read(actor,"question",questionId);
+      if (!q) throw groupContractError("group_question_not_found");
+      if(q.execution){
+        const run=requireRun(actor,q.runId),sender=readTask(q.execution.senderTaskId,run.tenantScope);
+        if(run.cancelRequested || run.activation!=="active" || sender?.status!=="running" || sender.cancelRequested || Date.parse(q.deadline)<=Date.now())throw groupContractError("group_execution_task_inactive");
+      }
+      if (q.status === "processed") return q;
+      if (q.status !== "answered" || q.casRevision !== expectedRevision) throw groupContractError("group_question_revision_conflict");
+      const updated = normalizeGroupQuestion({...q,status:"processed",casRevision:q.casRevision+1});
+      database.prepare(`UPDATE group_metadata SET content_json=?, revision=? WHERE tenant_scope=? AND actor_issuer=? AND actor_subject_digest=?
+        AND entity_kind='question' AND entity_id=? AND entity_version=0 AND revision=?`).run(JSON.stringify(updated),updated.casRevision,...scopeArgs(actor),questionId,expectedRevision);
+      return read(actor,"question",questionId);
     });
   }
 
@@ -464,6 +565,9 @@ export function createGroupRepository({ database, submitTaskInTransaction, cance
     readPlan: (actor,id,revision) => read(actor,"plan",id,revision),
     readRun: (actor,id) => read(actor,"run",id),
     readQuestion: (actor,id) => read(actor,"question",id),
+    listQuestions, submitConsultation, processQuestion, updateQuestionInputs,
+    listInteractionTaskIds: actor => database.prepare(`SELECT task_id FROM execution_tasks WHERE tenant_scope=? AND actor_issuer=? AND actor_subject_digest=?
+      AND task_type IN ('group_step','group_consultation') AND status IN ('queued','running','waiting') ORDER BY created_at LIMIT 201`).all(...scopeArgs(actor)).map(row=>row.task_id),
     readRequiredStepFailure: (actor, runId) => requiredStepFailure(requireRun(actor, runId)),
     submitStep, cancelRun, setActivation, answerQuestion, acceptDelivery,
   });

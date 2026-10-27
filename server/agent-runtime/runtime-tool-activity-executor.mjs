@@ -53,14 +53,14 @@ async function executeRuntimeToolActivity({
     typeof toolExecutor.recoverRecordedResult !== "function")) throw executorError("agent_loop_continuation_effect_reconciliation_required");
   let activity = recoverRecordedResult ? snapshot.activities.find(item => item.sequence === sequence) || null : null;
   const existingTerminal = activity && activity.status !== "started";
+  const existingEfficiency = activity && runtimeTask?.toolEfficiencySource?.calls?.find(item=>item.activityId===activity.activityId && item.sequence===sequence);
   if (activity) {
     const expected = projector.start({sequence,toolCall});
     if (["activityId","sequence","kind","subjectId","actionCode"].some(field => expected[field] !== activity[field])) {
       throw executorError("runtime_safe_activity_identity_conflict");
     }
   }
-  if (recoverRecordedResult && (!existingTerminal ||
-    !runtimeTask?.toolEfficiencySource?.calls?.some(item => item.activityId === activity.activityId && item.sequence === sequence))) {
+  if (recoverRecordedResult && (!existingTerminal || !existingEfficiency) && toolExecutor.canRecoverPreparedCall?.(toolCall) !== true) {
     throw executorError("agent_loop_continuation_effect_reconciliation_required");
   }
   let executorRetryCount = 0;
@@ -142,7 +142,7 @@ async function executeRuntimeToolActivity({
     result?.status === "in_progress" || result?.asyncResult?.terminal === false)) {
     throw executorError("agent_loop_continuation_effect_reconciliation_required");
   }
-  if (existingTerminal) {
+  if (existingTerminal && existingEfficiency) {
     if (activity.status !== runtimeSafeActivityStatusForResult(result)) throw executorError("runtime_safe_activity_persistence_conflict");
     const entry = runtimeTask.toolEfficiencySource.calls.find(item => item.activityId === activity.activityId);
     return Object.freeze({activity,activitySnapshot:snapshot,

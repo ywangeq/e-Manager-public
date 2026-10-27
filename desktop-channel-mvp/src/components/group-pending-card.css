@@ -1,0 +1,18 @@
+.cockpit-group-pending { min-width: 0; border-bottom: 1px solid var(--cockpit-line); color: var(--cockpit-ink); }
+.cockpit-group-pending > summary { display: flex; align-items: center; gap: 10px; min-height: 76px; padding: 12px 4px; cursor: pointer; list-style: none; border-radius: 8px; }
+.cockpit-group-pending > summary::-webkit-details-marker { display: none; }
+.cockpit-group-pending > summary > span:first-child { flex: 1; min-width: 0; }
+.cockpit-group-pending strong { display: block; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.cockpit-group-pending small { display: block; margin-top: 4px; font-size: 11px; line-height: 1.5; color: var(--cockpit-muted); overflow-wrap: anywhere; }
+.cockpit-group-pending-count { flex-shrink: 0; font-size: 12px; color: var(--cockpit-ink); background: var(--cockpit-hover); padding: 4px 8px; border-radius: 12px; }
+.cockpit-group-pending > summary > svg { flex-shrink: 0; transition: transform .15s ease; }
+.cockpit-group-pending[open] > summary > svg { transform: rotate(180deg); }
+.cockpit-group-pending-requests { margin: 0 0 10px 12px; padding-left: 10px; border-left: 2px solid var(--cockpit-line); }
+.cockpit-group-pending-requests > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 10px 4px; border: 0; border-bottom: 1px solid var(--cockpit-line); background: transparent; color: var(--cockpit-ink); text-align: left; cursor: pointer; }
+.cockpit-group-pending-requests > button > span { flex: 1; min-width: 0; }
+.cockpit-group-pending-requests > button > em { flex-shrink: 0; font-style: normal; font-size: 11px; color: var(--cockpit-muted); }
+.cockpit-group-pending-requests > button > svg { flex-shrink: 0; }
+.cockpit-group-pending-requests > .cockpit-group-pending-open { justify-content: flex-end; border-bottom: 0; font-size: 12px; color: var(--cockpit-muted); }
+.cockpit-group-pending summary:focus-visible, .cockpit-group-pending button:focus-visible { outline: 2px solid var(--cockpit-ink); outline-offset: -2px; }
+@media (hover: hover) { .cockpit-group-pending > summary:hover, .cockpit-group-pending button:hover { background: var(--cockpit-hover); } }
+@media (prefers-reduced-motion: reduce) { .cockpit-group-pending > summary > svg { transition: none; } }

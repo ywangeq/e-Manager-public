@@ -68,12 +68,13 @@ export function createReferenceTaskAdmissionService({ admissionRepository, taskR
       try { return admissionRepository.saveOrGet(admission, { now: now() }).admission; }
       catch { throw failure("execution_task_admission_unavailable"); }
     },
-    async recover(input) {
+    authorizeCompleted(input) { return this.recover(input, {allowCompleted:true}); },
+    async recover(input, {allowCompleted = false} = {}) {
       const task = normalizedTask(input);
       const stored = readTask(task);
       if (!stored || !isDeepStrictEqual(binding(stored), binding(task)) || stored.employeeVersion !== task.employeeVersion ||
         stored.channelId !== task.channelId || stored.sessionId !== null) throw failure("execution_task_admission_mismatch");
-      if (EXECUTION_TASK_TERMINAL_STATUSES.includes(stored.status)) throw failure("execution_task_already_terminal");
+      if (EXECUTION_TASK_TERMINAL_STATUSES.includes(stored.status) && !(allowCompleted && stored.status === "completed" && !stored.cancelRequested)) throw failure("execution_task_already_terminal");
       const admission = read(task.taskId);
       requireMatch(admission, task);
       let session;
@@ -85,7 +86,7 @@ export function createReferenceTaskAdmissionService({ admissionRepository, taskR
       const reloaded = read(task.taskId);
       if (!isDeepStrictEqual(admission, reloaded)) throw failure("execution_task_admission_unavailable");
       const latest = readTask(task);
-      if (!latest || EXECUTION_TASK_TERMINAL_STATUSES.includes(latest.status)) throw failure("execution_task_already_terminal");
+      if (!latest || EXECUTION_TASK_TERMINAL_STATUSES.includes(latest.status) && !(allowCompleted && latest.status === "completed" && !latest.cancelRequested)) throw failure("execution_task_already_terminal");
       return Object.freeze(current);
     },
   });

@@ -31,6 +31,10 @@ export function cockpitRecordTime(entry) {
     const updated = validTime(item.updatedAt);
     return updated ? { label: "最近更新", value: updated } : null;
   }
+  if (entry.kind === "group_interactions") {
+    const value = validTime(item.createdAt);
+    return value ? {label:"最近请求",value} : null;
+  }
   if (entry.kind === "interaction") {
     const created = validTime(item.createdAt);
     if (created) return { label: "待确认于", value: created };

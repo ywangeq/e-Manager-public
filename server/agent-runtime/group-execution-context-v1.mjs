@@ -1,7 +1,7 @@
 import { EXECUTION_TASK_CONTRACT_VERSION, EXECUTION_TASK_TERMINAL_STATUSES } from "./runtime-task-contract-v1.mjs";
 import { GROUP_EXECUTION_CONTEXT_CODES } from "./group-execution-errors.mjs";
 import {
-  assertGroupScope, groupContentDigest, groupContractError, groupFreeze, groupId, groupScope,
+  assertGroupScope, groupQuestionCreationSnapshot, groupContentDigest, groupContractError, groupFreeze, groupId, groupScope,
 } from "./group-contracts-v1.mjs";
 import { taskMaterialBindingDescriptorDigest } from "./task-material-binding.mjs";
 
@@ -15,13 +15,14 @@ const TERMINAL = new Set(EXECUTION_TASK_TERMINAL_STATUSES);
 
 // Resolves metadata from the existing canonical repository. This does not
 // dereference material, grant Tool access, acquire a lease, or execute a model.
-export function createGroupExecutionContext({ taskRepository, authorizeTask, resolveStepMaterialBindings = null, readTaskMaterialBindings = null } = {}) {
+export function createGroupExecutionContext({ taskRepository, authorizeTask = null, recoverAdmission = null, resolveStepMaterialBindings = null, readTaskMaterialBindings = null } = {}) {
   if (!["get", "summarizeOperationReceipts", "listArtifacts"].every(name => typeof taskRepository?.[name] === "function") ||
     !["readRun", "readPlan", "readGoal", "readGroupVersion"].every(name => typeof taskRepository?.groups?.[name] === "function") ||
-    typeof authorizeTask !== "function") {
+    (typeof authorizeTask !== "function" && typeof recoverAdmission !== "function")) {
     throw new TypeError("group execution context requires canonical repository and authorization");
   }
   const groups = taskRepository.groups;
+  const authorizeContext = authorizeTask || (async ({task}) => { await recoverAdmission(task); return true; });
   if (resolveStepMaterialBindings !== null && typeof resolveStepMaterialBindings !== "function") {
     throw new TypeError("group execution material resolver invalid");
   }
@@ -34,6 +35,24 @@ export function createGroupExecutionContext({ taskRepository, authorizeTask, res
     }
     assertGroupScope(stored, actor);
     if (TERMINAL.has(stored.status) || stored.cancelRequested) throw groupContractError("group_execution_task_inactive");
+    if (taskRepository.summarizeOperationReceipts({tenantScope:actor.tenantScope,taskId:stored.taskId})?.effectState === "reconcile_required") throw groupContractError("group_reconcile_required");
+    if (stored.taskType === "group_consultation") {
+      const runId = groupId(stored.submissionScope.startsWith("group:") ? stored.submissionScope.slice(6) : "");
+      const q = groups.listQuestions(actor, runId).find(item => item.execution?.recipientTaskId === stored.taskId);
+      const sender = q && taskRepository.get(q.execution.senderTaskId, {tenantScope:actor.tenantScope});
+      if (!q || !sender || !["open","answered","processed"].includes(q.status) || Date.parse(q.deadline) <= Date.now()) throw groupContractError("group_execution_binding_invalid");
+      const source = await snapshot(sender, actor, session);
+      const key = groupContentDigest({...groupScope(actor),runId,senderTaskId:sender.taskId,toolCallId:q.execution.toolCallId});
+      const original = groupQuestionCreationSnapshot(q,key);
+      if (stored.taskId !== `consult_${key}` || stored.idempotencyKey !== key || stored.sessionId !== null ||
+        stored.employeeId !== q.recipientEmployeeId || stored.employeeVersion !== q.execution.recipientEmployeeVersion ||
+        stored.inputDigest !== groupContentDigest(original) || groupContentDigest(stored.executionInputRef) !== groupContentDigest(q.bodyRef) ||
+        q.planRevision !== source.plan.revision || q.instructionRevision !== source.plan.instructionRevision || q.senderStepId !== source.step.stepId ||
+        !source.group.members.some(member => member.employeeId === stored.employeeId && member.employeeVersion === stored.employeeVersion)) throw groupContractError("group_execution_binding_invalid");
+      return {...source, questionId:q.questionId, step:{...source.step,employeeId:stored.employeeId,employeeVersion:stored.employeeVersion,
+        kind:"consult",instructionRef:q.bodyRef,inputArtifactIds:q.contextArtifactIds,inputRefIds:[]},
+        dependencyRefs:q.contextArtifactIds.map(refId=>({kind:"artifact_ref",refId}))};
+    }
     const runId = groupId(stored.submissionScope.startsWith("group:") ? stored.submissionScope.slice(6) : "");
     const run = groups.readRun(actor, runId);
     if (!run) throw groupContractError("group_execution_context_unavailable");
@@ -103,10 +122,8 @@ export function createGroupExecutionContext({ taskRepository, authorizeTask, res
     return { run, plan, step, goal, group, dependencyRefs };
   }
 
-  return Object.freeze({
-    contractVersion: GROUP_EXECUTION_CONTEXT_CONTRACT,
-    async resolve({ task, actor, session = null } = {}) {
-      if (task?.taskType !== "group_step") return null;
+  async function resolve({ task, actor, session = null } = {}, authorize = authorizeContext) {
+      if (!["group_step", "group_consultation"].includes(task?.taskType)) return null;
       if (task.sourceSystemId !== "group_studio" || task.contractVersion !== EXECUTION_TASK_CONTRACT_VERSION) {
         throw groupContractError("group_execution_task_invalid");
       }
@@ -117,7 +134,7 @@ export function createGroupExecutionContext({ taskRepository, authorizeTask, res
       try { initial = await snapshot(task, scope, session); }
       catch (error) { throw safeError(error); }
       let allowed;
-      try { allowed = await authorizeTask({ actor: scope, task, ...initial }); }
+      try { allowed = await authorize({ actor: scope, task, ...initial }); }
       catch { throw groupContractError("group_execution_authorization_unavailable"); }
       if (allowed !== true) throw groupContractError("group_execution_authorization_denied");
       // Authorization may yield while cancellation/restart/plan changes commit.
@@ -141,9 +158,21 @@ export function createGroupExecutionContext({ taskRepository, authorizeTask, res
         stepId: step.stepId, stepKind: step.kind, round: step.round, employeeId: step.employeeId, employeeVersion: step.employeeVersion,
         instructionRef: step.instructionRef,
         dependencyRefs,
+        ...(current.questionId ? {questionId:current.questionId} : {}),
         ...(reviewerSkillBinding ? { reviewerSkillBinding } : {}),
         budget: plan.budget, completionConditions: step.completionConditions,
       });
+  }
+  return Object.freeze({
+    contractVersion: GROUP_EXECUTION_CONTEXT_CONTRACT,
+    resolve: input => resolve(input),
+    // One recovery per execution boundary. The owning admission service supplies
+    // identity; callers cannot pass a flag or cached proof to bypass recovery.
+    async resolveForExecution(task) {
+      if (typeof recoverAdmission !== "function") throw new TypeError("Group execution requires admission recovery");
+      const identity = await recoverAdmission(task);
+      const context = await resolve({task, ...identity}, authorizeTask || (async () => true));
+      return {identity, context};
     },
   });
 }

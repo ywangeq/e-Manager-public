@@ -17,3 +17,14 @@ assert.ok(localCalendarWeek({...rule,configured:false},days,now).every(day=>!day
 process.env.TZ='America/New_York';const dstNow=Date.parse('2026-11-01T04:00:00Z'),dst=calendarWeek(new Date(dstNow));
 week=localCalendarWeek({...rule,nextAt:'2026-11-01T04:00:00Z'},dst,dstNow);assert.equal(week[6].localEvents[0].count,3,'25-hour DST day follows real 12-hour interval');
 console.log('Local calendar visible forecasts, pause, exact nextAt, daily/cross-midnight windows, no catchup/history and DST passed');
+
+process.env.TZ='Asia/Shanghai';
+const observed=Date.parse('2026-10-05T00:00:00Z');
+const persisted={...rule,calendarPeriods:[{effectiveFrom:observed,anchor:observed,enabled:true,intervalMinutes:720,windowStart:0,windowEnd:0}]};
+week=localCalendarWeek(persisted,days,now);
+assert.equal(week[0].localEvents[0].past,true);assert.equal(week[0].localEvents[0].count,2);
+assert.equal(week[4].localEvents[0].past,true);assert.equal(week[4].localEvents[1].past,undefined,'today keeps past plans and future forecast separately');
+assert.ok(localCalendarWeek(persisted,calendarWeek(new Date(now),-1),now).every(day=>!day.localEvents.length),'do not invent pre-observation sync history');
+week=localCalendarWeek({...persisted,enabled:false,nextAt:null},days,now);
+assert.equal(week[0].localEvents[0].past,true,'current pause cannot erase saved earlier arrangements');
+console.log('Persisted meeting-sync plans remain visible with separate future cards and no fabricated pre-observation history');

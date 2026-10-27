@@ -1,3 +1,4 @@
+import { localScheduleConfigScope } from '../desktop-channel-mvp/shared/local-schedule-config-scope.mjs';
 import {
   accessRequestActorId,
   evaluateDigitalEmployeeEntitlement,
@@ -64,6 +65,10 @@ export function createDigitalEmployeeAccessHandlers({
       const decisionMatch = url.pathname.match(/^\/api\/digital-employee-access-requests\/([^/]+)\/decision$/);
       if (req.method === "POST" && decisionMatch) {
         return await decideAccessRequest(req, res, decodeURIComponent(decisionMatch[1]));
+      }
+      const scheduleScopeMatch = url.pathname.match(/^\/api\/digital-employees\/([^/]+)\/local-schedule-config-scope$/);
+      if (req.method === "PUT" && scheduleScopeMatch) {
+        return await updateLocalScheduleConfigScope(req, res, decodeURIComponent(scheduleScopeMatch[1]));
       }
       const desktopAvailabilityMatch = url.pathname.match(/^\/api\/digital-employees\/([^/]+)\/desktop-availability$/);
       if (req.method === "PUT" && desktopAvailabilityMatch) {
@@ -315,6 +320,27 @@ export function createDigitalEmployeeAccessHandlers({
     });
   }
 
+  async function updateLocalScheduleConfigScope(req, res, employeeId) {
+    const session = requireSession(req, res);
+    if (!session) return null;
+    const contractVersion = "local-schedule-config-scope.v1";
+    if (!canReviewAll(session)) return sendJson(res, 403, {ok: false, contractVersion,
+      error: "local_schedule_config_scope_admin_required", message: "只有平台治理角色可以调整定时权限。"});
+    const input = await readJsonBody(req, 4 * 1024);
+    if (!input || Object.keys(input).sort().join(",") !== "expectedRevision,localScheduleConfigScope" ||
+      !["self", "delegate"].includes(input.localScheduleConfigScope) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
+      return sendJson(res, 422, {ok: false, contractVersion, error: "local_schedule_config_scope_invalid", message: "请选择本体或全体，并提交当前配置版本。"});
+    try {
+      const employee = currentEmployees().find(item => item.id === employeeId);
+      if (!employee) return sendJson(res, 404, {ok: false, contractVersion, error: "digital_employee_not_found"});
+      const saved = store.saveLocalScheduleConfigScope({...input, employeeId, updatedBy: safeActor(session)});
+      if (!saved.ok) return sendJson(res, 409, {ok: false, contractVersion, error: "local_schedule_config_scope_conflict",
+        message: "定时权限已被修改，请刷新后重试。", localScheduleConfigScope: saved.current.localScheduleConfigScope,
+        localScheduleConfigRevision: saved.current.localScheduleConfigRevision});
+      return sendJson(res, 200, {ok: true, contractVersion, digitalEmployee: withDesktopChannelAvailability([employee])[0], message: "定时权限已保存。"});
+    } catch { return sendJson(res, 503, {ok: false, contractVersion, error: "local_schedule_config_scope_unavailable", message: "定时权限未能保存，请稍后重试。"}); }
+  }
+
   async function updateDesktopAvailability(req, res, employeeId) {
     const session = requireSession(req, res);
     if (!session) return null;
@@ -368,15 +394,17 @@ export function createDigitalEmployeeAccessHandlers({
       .map((item) => [cleanId(item.employeeId), item]));
     return (Array.isArray(employees) ? employees : []).map((employee) => {
       const availability = availabilityByEmployeeId.get(cleanId(employee.id));
-      if (!availability) return employee;
+      if (!availability) return {...employee, localScheduleConfigScope: "self", localScheduleConfigRevision: 0};
       return {
         ...employee,
-        desktopAvailable: availability.enabled,
+        localScheduleConfigScope: localScheduleConfigScope(availability),
+        localScheduleConfigRevision: availability.localScheduleConfigRevision,
+        ...(typeof availability.enabled === "boolean" ? {desktopAvailable: availability.enabled} : {}),
         channelConfig: {
           ...(employee.channelConfig || {}),
           desktop: {
             ...(employee.channelConfig?.desktop || {}),
-            enabled: availability.enabled,
+            ...(typeof availability.enabled === "boolean" ? {enabled: availability.enabled} : {}),
           },
         },
       };
@@ -427,6 +455,8 @@ function projectDesktopEmployeeFields(employee, access, dependencyContext, mater
     level: cleanText(employee.level),
     serviceScope: ["personal", "department", "enterprise"].includes(employee.serviceScope) ? employee.serviceScope : "",
     permissionScope: cleanText(employee.permissionScope),
+    localScheduleConfigScope: localScheduleConfigScope(employee),
+    localScheduleConfigRevision: employee.localScheduleConfigRevision || 0,
     status: cleanText(employee.status),
     version: cleanText(employee.version),
     departmentId: cleanText(employee.departmentId),

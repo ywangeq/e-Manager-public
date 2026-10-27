@@ -244,6 +244,9 @@ function runtimeSafeActivityStatusForResult(result = {}) {
   if (result?.turnDisposition === "target_rejected") return "target_rejected";
   const status = safeToken(result?.status, 120);
   if (status === "target_rejected") return "target_rejected";
+  // v1 activities have no unknown terminal. Preserve uncertainty in the Tool
+  // result; project it as blocked instead of inventing success or failure.
+  if (status === "unknown") return "blocked";
   if (["blocked", "failed", "rejected"].includes(status)) return status;
   if (/failed|timed_out/.test(status)) return "failed";
   if (/blocked|canceled|invalid|mismatch|missing|not_allowed|not_ready|requires|unavailable|unsupported/.test(status)) return "blocked";

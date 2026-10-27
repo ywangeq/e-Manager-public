@@ -2,7 +2,7 @@ import { assertGroupScope, groupContractError, normalizeGroupRun } from "./group
 
 // Coordinates references only. Submission/binding/CAS and cancellation/fencing
 // commit together in the canonical repository; no Group task state is settled here.
-export function createGroupRunCoordinator({ taskRepository, authorizeRun, authorizeStep, buildSubmission, verifyDependency, resolveStepMaterialBindings = null, artifactDependencyGate = null, workerPump }) {
+export function createGroupRunCoordinator({ taskRepository, authorizeRun, authorizeStep, buildSubmission, verifyDependency, resolveStepMaterialBindings = null, artifactDependencyGate = null, workerPump, reconcileConsultations = null }) {
   if (!taskRepository?.groups || ![authorizeRun, authorizeStep, buildSubmission, verifyDependency].every(fn => typeof fn === "function")) {
     throw groupContractError("group_coordinator_dependencies_required");
   }
@@ -71,7 +71,20 @@ export function createGroupRunCoordinator({ taskRepository, authorizeRun, author
       for (const step of plan.steps) {
         if (await authorizeStep({actor, session, run, plan, step}) !== true) throw groupContractError("group_step_authorization_denied");
       }
-      return groups.setActivation({actor, runId, expectedRevision, activation:"active"});
+      const resumed = groups.setActivation({actor, runId, expectedRevision, activation:"active"});
+      for (const binding of resumed.stepBindings) {
+        const task = taskRepository.get(binding.taskId,{tenantScope:actor.tenantScope});
+        if (task?.status === "waiting" && task.waitReasonCode === "group_resume_required") taskRepository.markReady({...actor,taskId:task.taskId});
+        await reconcileConsultations?.(task);
+      }
+      for (const question of groups.listQuestions?.(actor,runId) || []) {
+        if (!question.execution) continue;
+        const task = taskRepository.get(question.execution.recipientTaskId,{tenantScope:actor.tenantScope});
+        if (task?.status === "waiting" && task.waitReasonCode === "group_resume_required") taskRepository.markReady({...actor,taskId:task.taskId});
+        await reconcileConsultations?.(task);
+      }
+      workerPump?.wake?.();
+      return resumed;
     },
   });
 }

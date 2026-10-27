@@ -1,0 +1,23 @@
+import crypto from 'node:crypto';
+const fields={create:['action','employeeId','executionInstruction','intervalSeconds','startAt','expiresAt','maxRuns','timezone'],list:['action'],detail:['action','automationId'],pause:['action','automationId','expectedRevision'],resume:['action','automationId','expectedRevision'],disable:['action','automationId','expectedRevision']};
+export function normalizeLocalPersonalAutomationInput(value){
+  if(!value || !fields[value.action] || Object.keys(value).sort().join(',')!==[...fields[value.action]].sort().join(','))throw Error('personal_automation_request_invalid');
+  if(value.action==='create'){
+    if(typeof value.employeeId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(value.employeeId) || typeof value.executionInstruction!=='string' || !value.executionInstruction.trim() || value.executionInstruction.length>8000 || !Number.isSafeInteger(value.intervalSeconds) || value.intervalSeconds<60 || value.intervalSeconds>2592000 || !Number.isSafeInteger(value.maxRuns) || value.maxRuns<1 || value.maxRuns>1000)throw Error('personal_automation_request_invalid');
+    for(const key of ['startAt','expiresAt'])if(typeof value[key]!=='string' || !Number.isFinite(Date.parse(value[key])) || new Date(value[key]).toISOString()!==value[key])throw Error('personal_automation_request_invalid');
+    if(value.expiresAt<=value.startAt || typeof value.timezone!=='string' || new Intl.DateTimeFormat('en',{timeZone:value.timezone}).resolvedOptions().timeZone!==value.timezone)throw Error('personal_automation_request_invalid');
+  } else if(value.action!=='list'){
+    if(typeof value.automationId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(value.automationId))throw Error('personal_automation_request_invalid');
+    if(!['detail'].includes(value.action) && (!Number.isSafeInteger(value.expectedRevision) || value.expectedRevision<1))throw Error('personal_automation_request_invalid');
+  }
+  return structuredClone(value);
+}
+export const LOCAL_PERSONAL_AUTOMATION_DESCRIPTOR=Object.freeze({contractDigest:crypto.createHash('sha256').update('local-personal-automation.v1').digest('hex'),toolId:'personal-automations',operationId:'local.personal_automation.manage',adapterVersion:'local-personal-automation.v1',credentialMode:'device_local_current_user',risk:'dynamic',
+  inputSchema:{type:'object',additionalProperties:false,required:['action'],properties:{action:{type:'string',enum:Object.keys(fields)},executionInstruction:{type:'string'},intervalSeconds:{type:'integer'},startAt:{type:'string'},expiresAt:{type:'string'},maxRuns:{type:'integer'},timezone:{type:'string'},automationId:{type:'string'},expectedRevision:{type:'integer'}}},
+  resultSchema:{type:'object',required:['ok','status','code','data']},normalizeInput:normalizeLocalPersonalAutomationInput,
+  normalizeResult(value){if(!value || Object.keys(value).sort().join(',')!=='code,data,ok,status' || typeof value.ok!=='boolean' || value.ok!==(value.status==='completed') || !['completed','blocked','failed','unknown'].includes(value.status) || !/^[a-z0-9_]*$/.test(value.code||''))throw Error('personal_automation_result_invalid');return structuredClone(value);},
+  resolveOperation(value){normalizeLocalPersonalAutomationInput(value);const read=['list','detail'].includes(value.action);return {...localPersonalAutomationOperation,action:read?'read':'write',risk:read?'read_only':'controlled_write',sideEffectFree:read,writebackBoundary:read?'none':'workspace_write',writePolicyDigest:crypto.createHash('sha256').update('local-personal-automation.v1').digest('hex')};},
+});
+export const localPersonalAutomationOperation=Object.freeze({contractDigest:crypto.createHash('sha256').update('local-personal-automation.v1').digest('hex'),toolId:'personal-automations',operationId:'local.personal_automation.manage',action:'read',risk:'read_only',writebackBoundary:'none',scope:['current_user'],capabilities:['local.personal_automation.manage'],confirmationPolicy:'operation_allowlist',operationIdSource:'contract',
+  summary:'管理当前用户本机保存和计时的个人定时。只有用户明确要求定时/周期安排时create；executionInstruction只写每次执行工作及授权/停止边界，不含创建定时本身。先询问缺失的频率、时区或结束边界。create必须包含executionInstruction、intervalSeconds、startAt、expiresAt、maxRuns、timezone；其他动作不得携带这些字段。list无其他字段；detail要automationId；pause/resume/disable要automationId和expectedRevision。每个对话任务最多创建一个；先list/detail获取当前revision。成功回执后才能声称已安排。规则仅此设备保存；退出或休眠不补跑；中心只接收每次任务，权限和业务审批保持。'});
+export const localPersonalAutomationRegistration=Object.freeze({name:'personal_automations',platformBuiltin:true,descriptor:LOCAL_PERSONAL_AUTOMATION_DESCRIPTOR,operation:localPersonalAutomationOperation});

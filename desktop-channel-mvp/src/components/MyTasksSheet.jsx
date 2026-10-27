@@ -285,12 +285,12 @@ export function TaskDetails({ feedbackState, onDeliverArtifact, onFeedback, onIn
     {detail.displayCache?.source === "local_encrypted_cache" ? <p className="my-task-note">本机缓存 · {new Date(detail.displayCache.savedAt).toLocaleString()} 保存</p> : null}
     {detail.result ? <section className="my-task-result">
       <div className="my-task-result-heading"><strong>任务产物</strong>
-        {task?.status === "completed" && onFeedback ? <TaskFeedbackActions state={feedbackState} onFeedback={onFeedback} task={task} /> : null}
+        {task?.status === "completed" && Number.isSafeInteger(task.revision) && task.revision > 0 && onFeedback ? <TaskFeedbackActions state={feedbackState} onFeedback={onFeedback} task={task} /> : null}
       </div>
       <MarkdownMessage content={detail.result.text} onOpenLink={onOpenLink} />
     </section> : null}
     {artifacts.map(reference => <ArtifactDeliveryEntry key={reference.artifactId} gate={{ ...reference, ready: true }} onDeliverArtifact={onDeliverArtifact} onInspectArtifact={onInspectArtifact} />)}
-    {!detail.result && !artifacts.length ? <p>暂无可查看的产物。</p> : null}
+    {!detail.result && !artifacts.length ? <p>{["failed","blocked","rejected","canceled","timed_out","lost"].includes(detail.status) ? "本次任务未完成，未交付产物。可展开运行记录查看原因。" : "本次任务没有文件或文字交付物。"}</p> : null}
     <details className="my-task-run-details"><summary>运行记录</summary>
       <div className="my-task-detail-heading"><span>记录至 #{detail.lastSeq || 0}{state.connectionState ? ` · ${connectionLabel(state.connectionState)}` : ""}</span></div>
       <ol className="my-task-timeline">{events.map(event => {

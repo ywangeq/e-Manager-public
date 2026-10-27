@@ -138,6 +138,10 @@ export function appendDesktopTaskEvent(events = [], event = null) {
   return [...current, normalized].sort((left, right) => left.seq - right.seq);
 }
 
+export function desktopTaskStatusLabel(status) {
+  return STATUS_PRESENTATION[status]?.[0] || "状态待同步";
+}
+
 export function desktopTaskTimelineView(events = [], { connectionState = "", now = Date.now() } = {}) {
   const ordered = (Array.isArray(events) ? events : [])
     .map((event) => normalizeDesktopTaskEvent(event))

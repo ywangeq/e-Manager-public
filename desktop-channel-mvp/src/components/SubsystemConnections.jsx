@@ -1,16 +1,23 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ArrowClockwise, CaretDown, CaretUp, Link, PlugsConnected, Database, UsersThree, IdentificationCard, SignOut, SpinnerGap, ArrowRight } from "@phosphor-icons/react";
 import { FeishuAuthorization } from "./FeishuAuthorization.jsx";
 import { connectionTime, subsystemConnectionPresentation } from "../lib/subsystemConnectionPresentation.js";
 import { subsystemConnectionGroups, subsystemConnectionLabel, subsystemGroupMatches } from "../lib/subsystemConnectionGroups.js";
 import "./subsystem-connections.css";
 
-export function SubsystemConnections({ source, desktopApi, compact = false, onOpen, initialSelectedId = "" }) {
+export function SubsystemConnections({ source, desktopApi, compact = false, onOpen, initialSelectedId = "", authorizationRequest = null }) {
   const [selectedId, setSelectedId] = useState(initialSelectedId);
   const [query, setQuery] = useState("");
   const [confirmDisconnectId, setConfirmDisconnectId] = useState("");
   const [detailConnectionId, setDetailConnectionId] = useState(initialSelectedId);
   const detailsId = useId();
+  useEffect(() => {
+    if (!authorizationRequest) return;
+    setSelectedId("lark-cli-openapi");
+    setDetailConnectionId("lark-cli-openapi");
+    setQuery("");
+    setConfirmDisconnectId("");
+  }, [authorizationRequest]);
   const groups = subsystemConnectionGroups(source.connections);
   const selectedGroup = !compact && groups.find(group => group.id === selectedId || group.connections.some(connection => connection.id === selectedId));
   const selected = selectedGroup && (selectedGroup.connections.find(connection => connection.id === detailConnectionId) || selectedGroup.primary);
@@ -50,7 +57,7 @@ export function SubsystemConnections({ source, desktopApi, compact = false, onOp
       </> : null}
       <p className="subsystem-detail-status subsystem-state" data-tone={view.tone} role="status">{view.message}</p>
       {selected.associationOnly ? <div className="subsystem-personal-setup">
-        <FeishuAuthorization desktopApi={desktopApi} associationEnabled={view.actionable} associationState={selected.state} associationBusy={busy} associationLabel={view.actionLabel} onAssociate={() => source.act(view.action, selected.id)} />
+        <FeishuAuthorization authorizationRequest={authorizationRequest} adoptEntry={Boolean(authorizationRequest)} desktopApi={desktopApi} associationEnabled={view.actionable} associationState={selected.state} associationBusy={busy} associationLabel={view.actionLabel} onAssociate={() => source.act(view.action, selected.id)} />
         <p className="subsystem-note">业务能力由员工挂载的官方技能和已启用的 CLI 提供，以当前飞书账号权限为准。凭证由本机 CLI 保管；断开关联会注销当前工作空间的 CLI 授权。</p>
       </div> : null}
       <dl className="subsystem-detail-grid">

@@ -205,3 +205,7 @@
 .artifact-delivery-copy small { overflow-wrap: anywhere; }
 .artifact-delivery-copy strong { color: #315248; line-height: 1.5; }
 .artifact-delivery-entry button:focus-visible, .artifact-open-menu > summary:focus-visible { outline: 2px solid #487d6b; outline-offset: 2px; }
+
+.artifact-markdown-preview { max-height: min(480px, 55vh); min-width: 0; overflow: auto; margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); overflow-wrap: anywhere; scrollbar-width: thin; }
+.artifact-markdown-preview:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.artifact-markdown-preview .message-markdown { max-width: none; }

@@ -5,7 +5,7 @@ const DESKTOP_PRODUCT = Object.freeze({
 const GROUP_STUDIO_PRODUCT = Object.freeze({
   productId: "e-manager-local-group-studio",
   routeBase: "/api/desktop-releases/group-studio",
-  version: "3.0.0-beta.96",
+  version: "3.0.0-beta.124",
   appId: "com.emanager.local.groupstudio",
   productName: "Group Studio 3.0",
   output: "release-group-studio",

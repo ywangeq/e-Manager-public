@@ -1,3 +1,4 @@
+import { classifyCenterSessionIdentity } from "../electron/center-session-identity.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -14,10 +15,11 @@ function abortable(promise,signal){return new Promise((resolve,reject)=>{
   signal.addEventListener('abort',()=>reject(new Error('request canceled')),{once:true});
   promise.then(value=>{if(!signal.aborted)resolve(value);});
 });}
-for(const failure of [null,'cookie','cli']){
+for(const group of [false,true]) for(const failure of (group ? [null,'cookie'] : [null,'cookie','cli'])){
   const cli=deferred(),cookie=deferred(),oldStatus=deferred(),oldRevalidate=deferred();
   const calls={cleanup:0,prepared:0,aborted:0,history:[],disposed:[],remote:0,cacheActors:[]};
-  const scope=vm.createContext({
+  const diagnostics=[];
+  const scope=vm.createContext({ GROUP_STUDIO:group,classifyCenterSessionIdentity,recordDeviceReadDiagnostic(event){diagnostics.push(event);},
     activeActorKey:'actor-a',activeActorContextVersion:1,desktopLogoutPromise:null,desktopLogoutInProgress:false,
     sessionRevalidationPromise:null,desktopIdentityRequests:new Map(),desktopLogoutCliCleanup:null,quitting:true,serverUrl:'https://center.example',
     conversationHistoryBootstrap:{},activeActorProjection:{},retiredDataflowSessionCleanup:null,
@@ -59,7 +61,11 @@ for(const failure of [null,'cookie','cli']){
   cli.resolve({failed:failure==='cli',value:{ok:true,loggedOut:true}});await new Promise(r=>setImmediate(r));
   if(failure!=='cookie'){assert.equal(scope.desktopLogoutInProgress,true,'cookie removal still fences login');cookie.resolve();}
   const result=await logout;assert.equal(result.ok,!failure);
-  assert.equal(calls.cleanup,1);assert.equal(calls.remote,1);
+  if (group) assert.equal(diagnostics.length,0,'Group enterprise exit never reports CLI credential logout');
+  else { assert.equal(diagnostics[0].code,'enterprise_logout_started');
+    assert.equal(diagnostics.at(-1).code,failure==='cli'?'enterprise_logout_failed':'enterprise_logout_completed'); }
+  assert(!JSON.stringify(diagnostics).includes('actor-a'));
+  assert.equal(calls.cleanup,group?0:1);assert.equal(calls.prepared,group?0:1);assert.equal(calls.remote,1);
   if(!failure)scope.setActiveActorKey('actor-b');
   else assert.equal(scope.desktopLogoutInProgress,true,'failed remote and cookie cleanup remains fail closed and retryable');
   const response={ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>({ok:true,session:{employeeId:'actor-a'}})};
@@ -77,4 +83,20 @@ for(const failure of [null,'cookie','cli']){
     scope.setActiveActorKey('actor-b');assert.equal(scope.activeActorKey,'actor-b');
   }
 }
-console.log('Desktop logout: synchronous identity revocation, captured cleanup, duplicate/late-response/cookie failure fencing passed.');
+console.log('Group logout preserves credentials while revoking runtime identity;2.x captured cleanup/retry and both duplicate/late-response/cookie failure fences passed.');
+
+// Renderer copy is driven by main's actual packaged-product flag, not its URL.
+const environment=source.slice(source.indexOf('  ipcMain.handle("desktop:get-environment"'),source.indexOf('  ipcMain.handle("desktop:get-update-state"'));
+for (const group of [false,true]) {
+  let read;
+  vm.runInNewContext(environment,{GROUP_STUDIO:group,ipcMain:{handle:(_id,fn)=>read=fn},assertMainSender(){},expanded:true,
+    process:{platform:'fixture'},app:{getVersion:()=> 'fixture'},products:{displayVersion:()=> 'fixture'},PACKAGED_PRODUCT:{},
+    releaseUpdateChannel:'beta',serverUrl:'https://fixture.test',serverUrlSource:'managed'});
+  assert.equal(read({}).preserveFeishuOnLogout,group);
+}
+const cockpit=fs.readFileSync(new URL('../src/components/PersonalCockpit.jsx',import.meta.url),'utf8');
+const app=fs.readFileSync(new URL('../src/App.jsx',import.meta.url),'utf8');
+assert(cockpit.includes('preserveFeishuOnLogout = false'));
+assert(app.includes('preserveFeishuOnLogout={environment.preserveFeishuOnLogout === true}'));
+assert(source.includes('GROUP_STUDIO ? "退出企业登录（保留飞书授权）" : "退出企业登录（同步注销飞书）"'));
+console.log('Packaged-product logout copy: Group preserve versus ordinary revoke flag and renderer wiring passed');

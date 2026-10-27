@@ -202,7 +202,7 @@ function normalizePersistedAssignment(value, aiModelCatalog) {
 }
 
 function catalogAssignment({ assignmentId, model, modelLevelId, roles }) {
-  if (!model.model || !model.provider || (roles.taskDefinitionIds.length && (!model.providerRouteId || !model.requiredCapabilityProfileVersion))) {
+  if (model.selectionUnavailableReason || !model.model || !model.provider || (roles.taskDefinitionIds.length && (!model.providerRouteId || !model.requiredCapabilityProfileVersion))) {
     throw assignmentError("digital_employee_model_assignment_contract_incomplete");
   }
   return deepFreeze({

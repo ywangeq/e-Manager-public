@@ -402,8 +402,8 @@ function createLocalBetaCatalog({ artifactDir = "", channel = "", inspectArtifac
   if (channel !== "beta" || !/^\d+\.\d+\.\d+-beta\.\d+$/.test(releaseVersion) || !artifactDir) return null;
   const releaseDir = path.resolve(artifactDir);
   const fileNames = {
-    "darwin-arm64": `SmartMore-Digital-Workforce-${releaseVersion}-arm64.dmg`,
-    "win32-x64": `SmartMore-Digital-Workforce-${releaseVersion}-x64.exe`,
+    "darwin-arm64": `e-Manager-${releaseVersion}-arm64.dmg`,
+    "win32-x64": `e-Manager-${releaseVersion}-x64.exe`,
   };
   let publishedAt = "";
   const platforms = Object.fromEntries(Object.entries(fileNames).map(([id, fileName]) => {

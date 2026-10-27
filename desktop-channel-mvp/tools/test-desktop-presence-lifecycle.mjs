@@ -28,9 +28,11 @@ let releaseDeviceStop, deviceStopCalls = 0;
 const deviceStopped = new Promise(resolve => { releaseDeviceStop = resolve; });
 const deviceTools = { stop: () => { deviceStopCalls++; return deviceStopped; } };
 const noop = () => {};
+const quitContinuations = [];
 let preferenceFlushes = 0;
 let sentinelPreferenceFlushes = 0;
 const context = vm.createContext({
+  setImmediate: fn => { quitContinuations.push(fn); },
   quitting: false, expanded: true, desktopPresenceClient: client, sessionRevalidateTimer: null,
   localCalendarService: calendar, localPersonalAutomationDispatcher:null, desktopDeviceTools: deviceTools,
   releaseUpdateService: null, releaseUpdateSignalClient: null, desktopSandboxMainDispatch: null,
@@ -73,6 +75,9 @@ assert.equal(quitCalls, 0, "quit must also wait for local calendar shutdown");
 releaseCalendarStop(); await new Promise(resolve => setImmediate(resolve));
 assert.equal(quitCalls, 0, "quit must also wait for Device Tool shutdown");
 releaseDeviceStop(); await new Promise(resolve => setImmediate(resolve));
+assert.equal(quitCalls, 0, "native canceled quit must unwind before retry, even after cleanup settles");
+assert.equal(quitContinuations.length, 1, "schedule exactly one next-turn quit continuation");
+quitContinuations.shift()();
 assert.equal(quitCalls, 1); assert.equal(cleanupCalls, 1); assert.equal(stopCalls, 1);
 close({preventDefault:()=>assert.fail("real quit must not hide instead")});
 console.log("Desktop lifecycle: actual collapse/hide/close preserve presence, quit waits for revocation before cleanup");

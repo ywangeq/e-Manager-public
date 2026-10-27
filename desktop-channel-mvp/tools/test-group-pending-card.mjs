@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import vm from "node:vm";
+import {transformWithEsbuild} from "vite";
+import {cockpitAttention,cockpitLoadedWorkItems,cockpitFilterItems} from "../src/lib/personalCockpitModel.js";
+import {cockpitRecordTime,cockpitRecordTimeLabel} from "../src/lib/cockpitProgressPresentation.js";
+
+const now=Date.now(),time=new Date(now).toISOString(),expiresAt=new Date(now+60000).toISOString();
+const make=(id,patch={})=>({id,kind:"parameter",requestKind:"clarification",employeeId:"data",taskId:"parent",runId:"run-a",goalId:"goal-a",stepId:"inspect",displayTitle:`Question ${id}`,createdAt:time,expiresAt,...patch});
+const first=make("shared"),second=make("approve",{employeeId:"algorithm",taskId:"child",kind:"confirmation"}),third=make("shared",{taskId:"another-parent",runId:"run-b"});
+const ordinary=make("ordinary",{taskId:null,runId:null,goalId:null}),foreign=make("foreign",{goalId:"goal-b"});
+const employees=[{id:"data",name:"DataFlow 助手"},{id:"algorithm",name:"算法员工"}];
+const goals=[{goalId:"goal-a",title:"实验指标优化",projection:{runId:"run-a",steps:[]}}];
+const interactions=[first,second,third,ordinary,foreign,first];
+const rows=cockpitAttention({interactions,goals});
+assert.equal(rows.length,3,"one card per Group plus unchanged ordinary employee card");
+const card=rows.find(row=>row.kind==="group_interactions" && row.item.goalId==="goal-a");
+assert.equal(card.title,"实验指标优化");assert.equal(card.item.requests.length,3,"duplicate polling does not duplicate requests; same ID on another task stays distinct");
+assert.deepEqual(card.item.requests.map(row=>row.item),[first,second,third]);
+assert.equal(rows.find(row=>row.kind==="interaction").item,ordinary);
+assert.equal(rows.find(row=>row.item.goalId==="goal-b").title,"Group 待办","no title guessing on missing history");
+assert.equal(cockpitRecordTime(card).label,"最近请求");
+assert.deepEqual(cockpitFilterItems(rows,"attention","算法员工",employees),[card],"child member search finds the parent card");
+assert.deepEqual(cockpitFilterItems(rows,"attention","Question approve"),[card]);
+const partial=cockpitLoadedWorkItems({phase:"ready",page:{tasks:[]}},{goalPhase:"error",automationPhase:"ready",automations:[],interactionPhase:"partial",interactions});
+assert.equal(partial.length,3,"partial source retains currently verified requests with safe fallback titles");
+const remaining=cockpitAttention({goals,interactions:[first,third]});assert.equal(remaining[0].item.requests.length,2);
+assert.equal(cockpitAttention({goals,interactions:[]}).length,0,"last processed request removes the pending card");
+assert.equal(cockpitAttention({interactions:[make("expired",{expiresAt:new Date(now-1).toISOString()})]}).length,0);
+
+const jsx=(type,props)=>typeof type==="function"?type(props):({type,props});
+async function load(file,extra={}){
+  const source=await fs.readFile(new URL(file,import.meta.url),"utf8");
+  const {code}=await transformWithEsbuild(source,file,{loader:"jsx",format:"cjs",jsx:"automatic"});
+  const module={exports:{}};
+  vm.runInNewContext(code,{module,exports:module.exports,require:name=>name==="react/jsx-runtime"?{jsx,jsxs:jsx}:name==="@phosphor-icons/react"?new Proxy({},{get:(_,name)=>name}):extra[name]||{}});
+  return module.exports;
+}
+const {TaskListRow}=await load("../src/components/TaskListRow.jsx");
+const {GroupPendingCard}=await load("../src/components/GroupPendingCard.jsx",{"./TaskListRow.jsx":{TaskListRow},"../lib/cockpitProgressPresentation.js":{cockpitRecordTimeLabel}});
+const nodes=tree=>Array.isArray(tree)?tree.flatMap(nodes):tree&&typeof tree==="object"?[tree,...nodes(tree.props?.children)]:[];
+const text=tree=>Array.isArray(tree)?tree.map(text).join(""):typeof tree==="string"||typeof tree==="number"?String(tree):tree&&typeof tree==="object"?text(tree.props?.children):"";
+let selected,opened;
+const tree=GroupPendingCard({entry:card,employees,onOpenInteraction:item=>{selected=item;},onOpenGoal:id=>{opened=id;}});
+assert.equal(tree.type,"details","native keyboard-operable disclosure");
+assert.equal(nodes(tree).filter(node=>node.type==="summary").length,1);
+assert.ok(text(tree).includes("待处理 3 项"));assert.ok(text(tree).includes("DataFlow 助手、算法员工"));
+const buttons=nodes(tree).filter(node=>node.type==="button");assert.equal(buttons.length,4,"three individual actions and Group navigation, no batch approval");
+buttons[1].props.onClick();assert.equal(selected,second,"exact original confirmation identity remains bound");
+buttons[2].props.onClick();assert.equal(selected,third,"other run/task keeps its own original request");
+buttons[3].props.onClick();assert.equal(opened,"goal-a");
+assert.ok(!nodes(tree).filter(node=>node.type==="summary").some(node=>nodes(node.props.children).some(child=>child.type==="button")),"no interactive controls nested in summary");
+console.log("Group pending card: same Group aggregate, mixed members/actions, distinct runs/tasks, dedup, search, partial/expiry/refresh and original request routing passed.");

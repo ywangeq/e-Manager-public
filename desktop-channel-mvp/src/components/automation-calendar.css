@@ -1,9 +1,11 @@
 .automation-panel-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-.automation-view-toggle { display:flex; gap:3px; padding:3px; border-radius:8px; background:#edf2ef; }
-.automation-view-toggle button { border:0; background:transparent; color:#6d8176; padding:6px 13px; border-radius:6px; font-size:12px; }
-.automation-view-toggle button[aria-pressed=true] { background:#fff; color:#187858; box-shadow:0 1px 3px #183f2410; }
-.personal-automations-panel .automation-refresh { display:inline-flex; align-items:center; justify-content:center; flex:0 0 30px; width:30px; height:30px; padding:0; border:0; border-radius:6px; color:#688777; background:transparent; }
-.personal-automations-panel .automation-refresh:hover { background:#e9f2ec; }
+.automation-view-toggle { display:flex; gap:3px; padding:3px; border-radius:8px; background:var(--panel-2,var(--row,#eef2f0)); }
+.automation-view-toggle button { border:0; background:transparent; color:var(--muted,#5f6368); padding:6px 13px; border-radius:6px; font-size:12px; }
+.automation-view-toggle button[aria-pressed=true] { background:var(--panel,#fff); color:var(--cyan,var(--cockpit-accent,var(--mint-dark,#416398))); box-shadow:0 1px 3px #20324b10; }
+.automation-view-toggle button:focus-visible { outline:2px solid var(--cyan,var(--cockpit-focus,var(--mint-dark,#416398))); outline-offset:2px; }
+.personal-automations-panel .automation-refresh { display:inline-flex; align-items:center; justify-content:center; flex:0 0 30px; width:30px; height:30px; padding:0; border:0; border-radius:6px; color:var(--muted,#5f6368); background:transparent; }
+.personal-automations-panel .automation-refresh:hover { background:var(--panel-2,var(--row,#eef2f0)); }
+.group-prototype-shell .personal-automations-panel { --row:var(--panel-2); --ink:var(--text); }
 .automation-refresh.is-refreshing svg { animation:automation-spin .8s linear infinite; }
 @keyframes automation-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { .automation-refresh.is-refreshing svg { animation:none; } }
@@ -77,8 +79,8 @@
 .automation-task-identity,.automation-task-controls { display:flex; align-items:center; gap:12px; }
 .automation-task-identity { min-width:0; flex-wrap:wrap; }
 .automation-task-controls { flex-shrink:0; }
-.personal-automations-panel .automation-task-controls .personal-automation-switch { position:relative; flex:0 0 35px; width:35px; height:21px; min-width:35px; min-height:21px; padding:2px; border:0; border-radius:11px; background:#aebbb4; cursor:pointer; box-shadow:none; }
-.personal-automations-panel .automation-task-controls .personal-automation-switch[aria-checked="true"] { background:var(--cockpit-accent,#6685b4); }
+.personal-automations-panel .automation-task-controls .personal-automation-switch { position:relative; flex:0 0 35px; width:35px; height:21px; min-width:35px; min-height:21px; padding:2px; border:0; border-radius:11px; background:var(--automation-switch-off,#bdc1c6); cursor:pointer; box-shadow:none; }
+.personal-automations-panel .automation-task-controls .personal-automation-switch[aria-checked="true"] { background:var(--cyan,var(--cockpit-accent,#416398)); }
 .personal-automations-panel .automation-task-controls .personal-automation-switch > span { display:block; width:17px; height:17px; border-radius:50%; background:#fff; box-shadow:0 1px 3px #0002; transition:transform .15s ease; }
 .personal-automations-panel .automation-task-controls .personal-automation-switch[aria-checked="true"] > span { transform:translateX(14px); }
 .personal-automations-panel .automation-task-controls .personal-automation-switch:disabled { opacity:.5; cursor:default; }
@@ -99,8 +101,15 @@
 .automation-settings-dialog > h3 { margin:0 0 16px; font-size:15px; }
 .automation-settings-dialog .automation-schedule-settings { margin-top:12px; }
 .automation-settings-dialog .automation-task-header { gap:12px; }
+.automation-requirements-settings { display:grid; gap:10px; margin-top:16px; }
+.automation-requirements-settings label { font-size:13px; font-weight:600; }
+.automation-requirements-settings textarea { box-sizing:border-box; width:100%; min-height:150px; resize:vertical; padding:10px; border:1px solid var(--cockpit-line,#dce5df); border-radius:8px; background:var(--cockpit-surface,#fff); color:inherit; font:inherit; line-height:1.6; }
+.automation-requirements-settings textarea:focus-visible { outline:2px solid var(--cockpit-focus,#416398); outline-offset:2px; }
+.automation-requirements-settings small { color:var(--cockpit-muted,#63746b); line-height:1.6; }
+.automation-requirements-settings p { margin:0; line-height:1.6; }
+.automation-requirements-latest pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; padding:10px; background:var(--cockpit-surface,#fff); border-radius:8px; }
 .automation-calendar > header > div { flex-wrap:wrap; justify-content:flex-end; }
-.personal-automations-panel .automation-task-row { border-left:3px solid var(--cockpit-accent,#6685b4); }
+.personal-automations-panel .automation-task-row { border-left:3px solid var(--cyan,var(--cockpit-accent,#416398)); }
 .personal-automations-panel .automation-task-row.is-disabled { border-left-color:var(--automation-disabled-stripe,#a5acb6); }
 .automation-calendar .automation-calendar-event.is-automation { border-style:solid; border-left-width:3px; border-left-color:var(--cockpit-accent,#6685b4); }
 .automation-calendar .automation-calendar-event.is-automation.is-disabled { border-left-color:var(--automation-disabled-stripe,#a5acb6); }

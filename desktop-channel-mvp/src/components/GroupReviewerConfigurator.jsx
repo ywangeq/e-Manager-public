@@ -10,7 +10,7 @@ const MODES = [
 ];
 
 export function GroupReviewerConfigurator({ cardRef, members, reviewerIds, reviewerMode,
-  finalReviewerId, reviewerTeam, disabled = false, onAdd, onRemove, onModeChange, onFinalChange, onMove } = {}) {
+  finalReviewerId, reviewerTeam, disabled = false, disabledReason = "", onNewGoal, onAdd, onRemove, onModeChange, onFinalChange, onMove } = {}) {
   const [expanded, setExpanded] = useState(false);
   const issue = reviewerConfigurationIssue({ reviewerIds, mode: reviewerMode, finalReviewerEmployeeId: finalReviewerId });
   const memberName = id => members.find(member => member.id === id)?.name || id;
@@ -25,7 +25,7 @@ export function GroupReviewerConfigurator({ cardRef, members, reviewerIds, revie
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   };
-  return <div ref={cardRef} className={`group-reviewer-team-card${reviewerIds.length ? " is-active" : " group-reviewer-team-card-empty"}`} aria-label={reviewerIds.length ? "Reviewer Group" : "创建 Reviewer Group"} onDragOver={dragOver} onDrop={drop}>
+  return <div ref={cardRef} className={`group-reviewer-team-card${reviewerIds.length ? " is-active" : " group-reviewer-team-card-empty"}`} aria-label={reviewerIds.length ? "Reviewer Group" : "创建 Reviewer Group"} aria-disabled={disabled} title={disabled ? disabledReason : undefined} onDragOver={dragOver} onDrop={drop}>
     <div className="group-reviewer-team-heading"><UsersThree size={16} /><span><strong>{reviewerTeam?.displayName || "Reviewer Group"}</strong><small>{reviewerIds.length ? issue || `${reviewerIds.length} 位成员 · ${reviewerTeam?.status || "未开始"}` : "暂无复核成员"}</small></span>{reviewerIds.length ? <button type="button" className="group-reviewer-config-toggle" aria-label={expanded ? "收起 Reviewer 配置" : "配置 Reviewer Group"} aria-expanded={expanded} disabled={disabled} onClick={() => setExpanded(value => !value)}><CaretDown size={14} /></button> : null}</div>
     {reviewerIds.length ? <div className="group-reviewer-team-avatars">{reviewerIds.map(id => { const member = members.find(item => item.id === id); return <span key={id} draggable={!disabled} title={`${memberName(id)}：拖出 Reviewer Group 可移除`} onDragStart={event => { event.dataTransfer.setData("application/x-group-reviewer", id); event.dataTransfer.effectAllowed = "move"; }}>{member?.avatar ? <img src={member.avatar} alt="" draggable={false} /> : memberName(id).slice(0, 1)}</span>; })}</div> : null}
     {expanded && reviewerIds.length > 0 ? <div className="group-reviewer-config">
@@ -37,6 +37,6 @@ export function GroupReviewerConfigurator({ cardRef, members, reviewerIds, revie
       </div>)}</div></fieldset> : null}
       {issue ? <p className="group-reviewer-config-error" role="alert">{issue}</p> : <small>复核配置只会随下一次计划草案提交。</small>}
     </div> : null}
-    <div className="group-reviewer-drop-hint">拖入员工可加入复核小组</div>
+    <div className="group-reviewer-drop-hint">{disabled ? <>{disabledReason || "当前暂不可修改"}{onNewGoal ? <button type="button" onClick={onNewGoal}>新目标配置</button> : null}</> : "拖入员工可加入复核小组"}</div>
   </div>;
 }

@@ -51,11 +51,16 @@ function appendOpsIncidentDiagnosis(incidentId, payload) {
 
 export { appendOpsIncidentDiagnosis, backfillOpsIncidentDiagnoses, diagnoseOpsIncidentsWithRuntimeEvidence, requestOpsIncidentCandidates, requestOpsIncidentDiagnosisTask, requestOpsIncidents, requestOpsRuntimePerformanceSummary, requestOpsRuntimeTaskPerformanceSummary, requestOpsRuntimeTaskSummary };
 
-export function requestOpsRuntimeTaskAnalytics({ days = 7, endDate = "", employeeId = "" } = {}) {
+export async function requestOpsRuntimeTaskAnalytics({ days = 7, startDate = "", endDate = "", employeeId = "" } = {}) {
   const params = new URLSearchParams({ days: String(days) });
   if (endDate) params.set("endDate", endDate);
+  if (startDate) params.set("startDate", startDate);
   if (employeeId) params.set("employeeId", employeeId);
-  return opsRequest(`/api/ops/runtime-task-analytics?${params}`);
+  const data = await opsRequest(`/api/ops/runtime-task-analytics?${params}`);
+  if (startDate && (data.coverage?.startDate !== startDate || endDate && data.coverage?.endDate !== endDate || data.coverage?.employeeId !== employeeId)) {
+    throw new Error("运维区间统计范围不一致");
+  }
+  return data;
 }
 
 export function requestOpsModelRequestAnalytics({ days = 7, endDate = "", employeeId = "", windowMinutes = 5 } = {}) {

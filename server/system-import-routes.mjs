@@ -89,6 +89,7 @@ export function createSystemImportHandlers({
   requireSession,
   sendJson,
   systemImportStorePath = "",
+  systemImportPersistence,
   evaluationDatasetStorePath = "",
 }) {
   const currentPreReviewWorkers = () => {
@@ -96,7 +97,7 @@ export function createSystemImportHandlers({
     return Array.isArray(items) ? items : preReviewWorkers;
   };
   const governanceRepository = createSystemImportGovernanceRepository({
-    storePath: systemImportStorePath, initialSkills: [...basicSkills, ...businessSkills],
+    storePath: systemImportStorePath, persistence: systemImportPersistence, initialSkills: [...basicSkills, ...businessSkills],
     cleanList, cleanText, draftId, getPreReviewWorkers: currentPreReviewWorkers,
   });
   const { importJobs, skillEmployeeReviews, mvpSkillPublications, publishedBusinessSkills,
@@ -175,6 +176,7 @@ export function createSystemImportHandlers({
     systemImportSnapshot,
     systemImportStoreFailure,
     systemImportStorePath,
+    systemImportPersistence,
     unsafePayload,
   });
   const assetPackageDownloadHandlers = createAssetPackageDownloadHandlers({
@@ -789,14 +791,7 @@ export function createSystemImportHandlers({
       status: "ready",
       contractVersion: "system-import-job-list.v1",
       importJobs: jobs,
-      persistence: {
-        kind: systemImportStorePath ? "mvp-file-store" : "mvp-process-memory",
-        productionReady: false,
-        path: systemImportStorePath ? "data/local/system-import-state.json" : "",
-        note: systemImportStorePath
-          ? "当前 MVP 用 ignored data/local 文件保存系统接入草案、Agent 预审摘要和 Skill 评审状态，可跨服务重启保留。"
-          : "当前 MVP 用后端进程内存保存安装草案；重启服务会清空列表。",
-      },
+      persistence: governanceRepository.persistenceDescriptor,
     });
   }
 

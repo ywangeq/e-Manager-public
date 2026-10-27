@@ -1,10 +1,11 @@
+import { createSystemImportPersistence } from "./system-import-persistence.mjs";
 import { createSkillAgentPreReviewService } from "./skill-agent-pre-review.mjs";
-import { loadSystemImportStore, persistSystemImportStore, systemImportSnapshot, restoreSystemImportSnapshot } from "./system-import-state-store.mjs";
+import { systemImportSnapshot, restoreSystemImportSnapshot } from "./system-import-state-store.mjs";
 
 // One owner for governance state, rollback snapshots and its persistence revision.
-// Storage remains the existing format; asset-level storage migration is separate.
-export function createSystemImportGovernanceRepository({ storePath, initialSkills = [], cleanList, cleanText, draftId, getPreReviewWorkers }) {
-  const loaded = loadSystemImportStore(storePath);
+// Backend selection is explicit; live state and handler Map identities stay here.
+export function createSystemImportGovernanceRepository({ storePath, persistence = createSystemImportPersistence({ storePath }), initialSkills = [], cleanList, cleanText, draftId, getPreReviewWorkers }) {
+  const loaded = persistence.load();
   let revision = loaded.storeRevision;
   const collections = Object.fromEntries([
     "importJobs", "skillEmployeeReviews", "mvpSkillPublications", "publishedBusinessSkills",
@@ -19,9 +20,9 @@ export function createSystemImportGovernanceRepository({ storePath, initialSkill
   });
   const state = { ...collections, skillAgentPreReview };
   return Object.freeze({
-    ...state, governedSkillById,
+    ...state, governedSkillById, persistenceDescriptor: persistence.descriptor,
     persist() {
-      const result = persistSystemImportStore({ ...state, storePath, expectedRevision: revision, cleanText });
+      const result = persistence.persist({ ...state, expectedRevision: revision, cleanText });
       if (result.ok) revision = result.storeRevision;
       return result;
     },

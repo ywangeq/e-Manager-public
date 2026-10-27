@@ -1,4 +1,14 @@
+import { conversationSubmissionStatus } from "./digital-employee-chat/conversation-submission-status.mjs";
+import { createFeishuAuthorizationTool } from "./feishu-authorization-tool.mjs";
+import { FEISHU_AUTHORIZATION_TOOL_ID } from "../desktop-channel-mvp/shared/feishu-authorization-operation.mjs";
+import { matchesLocalScheduleConfigContext } from "../desktop-channel-mvp/shared/local-schedule-config-scope.mjs";
+import { createLocalPersonalAutomationTool } from "./local-personal-automation-tool.mjs";
 import { normalizeAgentExecutionBudget } from "./agent-runtime/agent-execution-budget.mjs";
+import { createTaskAuthorizationRoutes } from "./digital-employee-chat/task-authorization-routes.mjs";
+import { createLocalTaskAuthorizationResolver } from "./agent-runtime/local-task-authorization-resolver.mjs";
+import { createLocalSandboxWorkspaceAuthorization } from "./agent-runtime/local-sandbox-workspace-authorization.mjs";
+import { LOCAL_DELETE_TOOL_NAME } from "./agent-runtime/local-sandbox-workspace-authorization.mjs";
+import { approvedDeviceWorkspaceDescriptor, isApprovedDeviceWorkspaceContinuation, verifyApprovedDeviceWorkspaceContinuation } from "./agent-runtime/approved-device-workspace-continuation.mjs";
 import { conciseWorkItemTitle } from "./work-item-display.mjs";
 import { normalizedOutputFormat } from "./agent-runtime/agent-output-format.mjs";
 import { createPersonalAutomationTool } from "./personal-automation-tool.mjs";
@@ -16,6 +26,7 @@ import { createRuntimeAdapterRegistry } from "./agent-runtime/runtime-adapter-re
 import { createAgentTurnDispatcher } from "./agent-runtime/turn-dispatcher.mjs";
 import { createEmployeeToolExecutor } from "./agent-runtime/employee-tool-executor.mjs";
 import { createGroupPublishedArtifactToolExecutor } from "./agent-runtime/group-published-artifact-tool-executor.mjs";
+import { createReferenceTaskInteractionService, referenceTaskConfirmationContext } from "./agent-runtime/reference-task-interactions.mjs";
 import {
   resolveSkillToolCompletionContract,
   skillToolCompletionPolicies,
@@ -36,6 +47,7 @@ import { createDeviceWorkspaceInputMaterialBindingDescriptor, normalizeMaterialB
 import { createMaterialToolExecutor } from "./agent-runtime/material-tool-executor.mjs";
 import {
   createManagedSandboxExecToolExecutor,
+  managedSandboxBinding,
   managedSandboxToolInvocationCheck,
 } from "./agent-runtime/managed-sandbox-exec-tool-executor.mjs";
 import { resolveSkillRuntimeProjection } from "./agent-runtime/skill-runtime-projection.mjs";
@@ -200,11 +212,17 @@ export function createDigitalEmployeeChatHandlers({
   taskArtifactService = null,
   getGroupExecutionContext = () => null,
   getGroupTaskRepository = () => null,
+  getGroupInteractionService = () => null,
 }) {
   if (!sessionRepository || typeof resolveSessionRoute !== "function") {
     throw new TypeError("digital employee chat requires session foundation repository and route resolver");
   }
   const parameterCardRoutes = createToolParameterCardRouteSupport({ canInvokeDigitalEmployee, currentDigitalEmployees, repository: toolParameterContinuationRepository, requireSession, resolveSessionRoute, sessionRepository, sendJson, cleanEmployeeId });
+  const taskAuthorizationRoutes = createTaskAuthorizationRoutes({ requireSession, sendJson, readJsonBody,
+    currentDigitalEmployees, canInvokeDigitalEmployee, resolveSessionRoute, sessionRepository, permissionDigest: runtimePermissionDigest });
+  const resolveLocalTaskAuthorization = createLocalTaskAuthorizationResolver({ sessionRepository, runtimeTaskService,
+    resolveRecoverySession, resolveSessionRoute, currentDigitalEmployees, canInvokeDigitalEmployee, permissionDigest: runtimePermissionDigest,
+    validateEmployee: employee => Boolean(managedSandboxBinding(employee)) });
   const taskArtifactRoutes = createTaskArtifactRouteSupport({
     authorizeReferenceTaskArtifact,
     canInvokeDigitalEmployee,
@@ -226,7 +244,8 @@ export function createDigitalEmployeeChatHandlers({
   const effectiveProviderAdapterRegistry = providerAdapterRegistry || createDefaultProviderAdapterRegistry();
   const effectiveToolConfirmationService = toolConfirmationService || createToolCallConfirmationService({ repository: toolConfirmationRepository, verifyAcceptedExecution: createAcceptedExecutionVerifier(runtimeTaskService) });
   const pendingInteractionRoutes = createPendingInteractionRoutes({requireSession,sendJson,currentDigitalEmployees,canInvokeDigitalEmployee,resolveSessionRoute,sessionRepository,
-    parameterRepository:toolParameterContinuationRepository,confirmationService:effectiveToolConfirmationService,cleanEmployeeId});
+    parameterRepository:toolParameterContinuationRepository,confirmationService:effectiveToolConfirmationService,cleanEmployeeId,
+    listReferenceInteractions:session=>getGroupInteractionService()?.listForSession(session)||[]});
   const effectiveDesktopMaterialIntakeService = desktopMaterialIntakeService || createDesktopMaterialIntakeService();
   const materialRecoveryAdapters = [
       {
@@ -370,7 +389,13 @@ export function createDigitalEmployeeChatHandlers({
       if (req.method === "POST" && desktopMaterialIntakeMatch) {
         return createDesktopMaterialIntake(req, res, desktopMaterialIntakeMatch[1]);
       }
+      const localPeriodicMatch=url.pathname.match(/^\/api\/digital-employees\/([^/]+)\/local-periodic-task$/);
+      if(req.method==="POST" && localPeriodicMatch)return streamDigitalEmployeeChat(req,res,localPeriodicMatch[1],null,true);
       const employeeChatMatch = url.pathname.match(/^\/api\/digital-employees\/([^/]+)\/chat$/);
+      const authorizationMatch = url.pathname.match(/^\/api\/digital-employees\/([^/]+)\/task-authorization(?:\/(confirmation))?$/);
+      if (authorizationMatch && ((req.method === "GET" || req.method === "PATCH") && !authorizationMatch[2] || req.method === "POST" && authorizationMatch[2])) {
+        return taskAuthorizationRoutes.handle(req, res, cleanEmployeeId(authorizationMatch[1]), authorizationMatch[2] || "");
+      }
       if (req.method === "POST" && employeeChatMatch) {
         return streamDigitalEmployeeChat(req, res, employeeChatMatch[1]);
       }
@@ -391,6 +416,8 @@ export function createDigitalEmployeeChatHandlers({
       if (req.method === "GET" && toolParameterCardsMatch) {
         return parameterCardRoutes.list(req, res, toolParameterCardsMatch[1]);
       }
+      const submissionStatusMatch=url.pathname.match(/^\/api\/digital-employees\/([^/]+)\/conversation-submission$/);
+      if(req.method==="GET" && submissionStatusMatch)return readConversationSubmission(req,res,url,submissionStatusMatch[1]);
       const runtimeTasksMatch = url.pathname.match(/^\/api\/digital-employees\/([^/]+)\/runtime-tasks$/);
       if (req.method === "GET" && runtimeTasksMatch) {
         return listDigitalEmployeeRuntimeTasks(req, res, runtimeTasksMatch[1], url);
@@ -437,16 +464,25 @@ export function createDigitalEmployeeChatHandlers({
       if (task.taskType !== "digital_employee_chat") return null;
       return (ownership) => recoverPersistentTextTask(task, ownership);
     },
-    async createGroupToolExecutor({ employee, executionIdentity, dependencyContext, task, ownership, context } = {}) {
+    createReferenceTaskInteractions: options => createReferenceTaskInteractionService({...options,
+      parameterRepository:toolParameterContinuationRepository,confirmationService:effectiveToolConfirmationService}),
+    async createGroupToolExecutor({ employee, executionIdentity, dependencyContext, task, ownership, context, consultationToolExecutor = null } = {}) {
       if (!employee || !task || !dependencyContext) throw new TypeError("group_tool_executor_context_required");
+      const reservedOutput = output => {
+        const name = String(output?.relativePath || "").split(/[\\/]/).pop();
+        return name === "group-result.md" || name.startsWith("group-consultation-");
+      };
+      const reservedOutputResult = () => ({ ok: false, status: "blocked", toolId: "workspace-files",
+        error: "workspace_output_path_rejected", summary: "该文件名由平台用于任务结果或咨询证据，请另选交付文件名。" });
       const decision = {
         authorizationEmployee: employee,
         dependencyContext,
         connection: { channelId: task.channelId, sourceSystemId: task.sourceSystemId, status: "active", receiveMode: "group" },
-        turn: { text: "", toolConfirmation: null, confirmationContext: null },
+        turn: { text: "", toolConfirmation: null, confirmationContext: referenceTaskConfirmationContext(task) },
       };
       const groupArtifacts = createGroupPublishedArtifactToolExecutor({
         contextResolver: getGroupExecutionContext(), taskArtifactService, taskRepository: getGroupTaskRepository(),
+        authorizeSourceArtifact: consultationToolExecutor?.authorizePublishedArtifact,
         authorizeSourceStep: ({ step, session }) => {
           const source = currentDigitalEmployees().find(item => item.id === step.employeeId && String(item.version) === step.employeeVersion);
           return Boolean(source && typeof canInvokeDigitalEmployee === "function" && canInvokeDigitalEmployee({ channelId: "desktop", employee: source, session }));
@@ -478,6 +514,7 @@ export function createDigitalEmployeeChatHandlers({
         materialIntake,
         runtimeTask: ownership?.task || task,
       }) : null;
+      const publishedMaterialOutputs = new WeakSet();
       const scopedMaterialToolExecutor = materialToolExecutor ? {
         ...materialToolExecutor,
         async execute(toolCall, options = {}) {
@@ -498,13 +535,33 @@ export function createDigitalEmployeeChatHandlers({
           } catch {
             return { ok: false, status: "blocked", error: "group_execution_context_changed" };
           }
-          return materialToolExecutor.execute(toolCall, options);
+          if (toolCall.name === "write_workspace_text" && reservedOutput(toolCall.arguments)) return reservedOutputResult();
+          const result = await materialToolExecutor.execute(toolCall, options);
+          // Publish declared outputs while the producing lease is live. The
+          // canonical Artifact repository survives dependency waits/restarts.
+          for (const output of materialToolExecutor.availableOutputArtifacts?.() || []) {
+            if (publishedMaterialOutputs.has(output)) continue;
+            if (reservedOutput(output)) {
+              publishedMaterialOutputs.add(output);
+              return reservedOutputResult();
+            }
+            const latest = await getGroupExecutionContext()?.resolve?.({
+              task, actor: executionIdentity?.actor, session: executionIdentity?.session,
+            });
+            if (latest?.taskId !== context.taskId || latest?.runId !== context.runId ||
+                latest?.planRevision !== context.planRevision || latest?.stepId !== context.stepId) {
+              throw new Error("group_execution_context_changed");
+            }
+            await publishTaskOutputArtifacts({ artifacts: [output], executionOwnership: ownership, taskArtifactService });
+            publishedMaterialOutputs.add(output);
+          }
+          return result;
         },
       } : null;
       let toolExecutor;
       try {
         toolExecutor = await createEmployeeToolExecutor({
-          additionalExecutors: [groupArtifacts, scopedMaterialToolExecutor, deviceExecutionRuntimeTools?.createForTask({
+          additionalExecutors: [groupArtifacts, consultationToolExecutor, scopedMaterialToolExecutor, deviceExecutionRuntimeTools?.createForTask({
             employee, session: executionIdentity?.session, task, ownership,
             authorizeToolCall: (toolCall, operation, allOperations) => turnDispatcher.authorizeToolCall({ allOperations, decision, operation, toolCall }),
           })].filter(Boolean),
@@ -523,9 +580,12 @@ export function createDigitalEmployeeChatHandlers({
         await materialToolExecutor?.dispose?.().catch(() => {});
         throw error;
       }
-      return materialToolExecutor
-        ? { ...toolExecutor, dispose: () => materialToolExecutor.dispose() }
+      const composed = materialToolExecutor
+        ? { ...toolExecutor,
+          publishedArtifacts: () => getGroupTaskRepository()?.listArtifacts({ tenantScope: task.tenantScope, taskId: task.taskId }) || [],
+          dispose: () => materialToolExecutor.dispose() }
         : toolExecutor;
+      return getGroupInteractionService()?.wrap({task,executor:composed,setConfirmation:value=>{decision.turn.toolConfirmation=value;}}) || composed;
     },
   };
 
@@ -596,8 +656,19 @@ export function createDigitalEmployeeChatHandlers({
     }
     requireAdmissionTaskMatch(sourceAdmission, sourceTask);
     await executionInputResolver.resolve(sourceTask);
-    const bindings = runtimeTaskService.readTaskMaterialBindings(sourceTaskId, { tenantScope: route.tenantScope })
-      .filter(binding => binding.sourceKind !== "device_workspace_input");
+    const allBindings = runtimeTaskService.readTaskMaterialBindings(sourceTaskId, { tenantScope: route.tenantScope });
+    const nativeContinuation = allBindings.find(isApprovedDeviceWorkspaceContinuation);
+    if (nativeContinuation) {
+      const original = await approvalMaterialSource({ sourceTaskId: nativeContinuation.sourceTaskId, route, sessionId,
+        employeeVersion, permissionDigest, depth: depth + 1 });
+      return verifyApprovedDeviceWorkspaceContinuation(nativeContinuation, original);
+    }
+    const nativeBinding = allBindings.find(binding => binding.sourceKind === "device_workspace_input");
+    if (nativeBinding) {
+      requireDesktopMaterialBindingMatch(nativeBinding, { admission: sourceAdmission, task: sourceTask });
+      if (Date.parse(nativeBinding.expiresAt) <= Date.now()) throw runtimeRecoveryError("tool_confirmation_source_unavailable");
+    }
+    const bindings = allBindings.filter(binding => binding.sourceKind !== "device_workspace_input");
     if (sourceTask.taskType === "desktop_material_chat" && !bindings.length) {
       throw runtimeRecoveryError("tool_confirmation_source_unavailable");
     }
@@ -623,7 +694,7 @@ export function createDigitalEmployeeChatHandlers({
         "approved-workspace-continuation.v1", sourceTaskId, binding.bindingDigest,
       ])).digest("hex"), expiresAt: binding.expiresAt,
     }))) : [];
-    return { taskId: sourceTaskId, bindings, descriptors };
+    return { taskId: sourceTaskId, bindings, descriptors, nativeBinding };
   }
 
   async function recoverPersistentTextTask(task, ownership, { materialRequired = false } = {}) {
@@ -661,6 +732,7 @@ export function createDigitalEmployeeChatHandlers({
     const currentSession = await sessionRepository.readCurrentSession(expectedRoute);
     if (currentSession?.sessionId !== task.sessionId) throw runtimeRecoveryError("execution_task_session_rotated");
     const resolved = await executionInputResolver.resolve(task);
+    if(task.sourceSystemId==="local-personal-automation")await getPersonalAutomationService().authorizeLocalScheduleTask(session,task);
     const contextSource = selectRuntimeTaskHistory(await prepareRuntimeContextSource({
       checkpointRepository,
       excludeEntryId: task.executionInputRef.refId,
@@ -681,7 +753,7 @@ export function createDigitalEmployeeChatHandlers({
       : [];
     const materialBindings = materialRequired
       ? persistedMaterialBindings
-      : persistedMaterialBindings.filter((binding) => binding?.sourceKind === "device_workspace_input");
+      : persistedMaterialBindings.filter((binding) => binding?.sourceKind === "device_workspace_input" || isApprovedDeviceWorkspaceContinuation(binding));
     if (materialRequired && !materialBindings.length) throw runtimeRecoveryError("task_material_binding_unavailable");
     materialBindings.forEach((binding) => requireDesktopMaterialBindingMatch(binding, { admission, task }));
     // The task's encrypted bindings retain this witness after the one-use
@@ -702,7 +774,11 @@ export function createDigitalEmployeeChatHandlers({
         throw runtimeRecoveryError("tool_confirmation_source_unavailable");
       }
     }
-    const hasRecoverableMaterialBinding = materialBindings.some((binding) => binding?.sourceKind !== "device_workspace_input");
+    const nativeContinuation = materialBindings.find(isApprovedDeviceWorkspaceContinuation);
+    const nativeSource = nativeContinuation ? verifyApprovedDeviceWorkspaceContinuation(nativeContinuation,
+      await approvalMaterialSource({ sourceTaskId: nativeContinuation.sourceTaskId, route: resolved.route, sessionId: task.sessionId,
+        employeeVersion: task.employeeVersion, permissionDigest: admission.permissionDigest })) : null;
+    const hasRecoverableMaterialBinding = materialBindings.some((binding) => binding?.sourceKind !== "device_workspace_input" && !isApprovedDeviceWorkspaceContinuation(binding));
     const materialIntake = hasRecoverableMaterialBinding
       ? await effectiveTaskMaterialSetRecoveryService.recover({
         bindings: approvedSource?.bindings.length ? approvedSource.bindings : materialBindings,
@@ -719,6 +795,7 @@ export function createDigitalEmployeeChatHandlers({
       providerTimeoutPolicy: executionTask.providerTimeoutPolicy,
     };
     const sandboxExecutionContext = sandboxExecutionContextFor({
+      nativeSource,
       bindings: materialBindings,
       deviceSessionRegistry: desktopSandboxDeviceSessionRegistry,
       runtimeTask,
@@ -749,6 +826,7 @@ export function createDigitalEmployeeChatHandlers({
       message: resolved.userText,
       outputFormat: resolved.entry.message.outputFormat || null,
       executionBudget: resolved.entry.message.executionBudget || null,
+      localScheduleSourceTaskId:resolved.entry.message.localScheduleContext?.sourceTaskId,localScheduleAuthorization:resolved.entry.message.localScheduleContext?.token,
       channelId: task.channelId,
       activeViewLabel: "恢复任务",
       toolParameterContinuation: recoveredParameterContinuation,
@@ -955,11 +1033,12 @@ export function createDigitalEmployeeChatHandlers({
     return /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,239}$/.test(text) ? text : "";
   }
 
-  async function streamDigitalEmployeeChat(req, res, requestedEmployeeId = "", internal = null) {
+  async function streamDigitalEmployeeChat(req, res, requestedEmployeeId = "", internal = null, requireLocalSchedule = false) {
     const session = internal?.session || requireSession(req, res);
     if (!session) return null;
 
     const input = internal?.input || await readJsonBody(req, 96 * 1024);
+    if(requireLocalSchedule && !input.localScheduleSourceTaskId)return sendSseError(res,422,"personal_automation_authorization_changed","本地定时缺少原授权引用，任务未提交。");
     // Only a server-owned caller selects the result schema; public JSON cannot.
     input.outputFormat = internal?.input.outputFormat || null;
     input.executionBudget = internal?.input.executionBudget || null;
@@ -988,6 +1067,14 @@ export function createDigitalEmployeeChatHandlers({
       : cleanRequestId(input.requestId) || `request-${crypto.randomUUID()}`;
     if (typeof canInvokeDigitalEmployee === "function" && !canInvokeDigitalEmployee({ channelId, employee, session })) {
       return sendSseError(res, 403, "digital_employee_access_required", "当前身份无权使用该数字员工。");
+    }
+    let localScheduleSource=null;
+    if(input.localScheduleSourceTaskId!==undefined){
+      try{if(channelId!=="desktop" || typeof input.localScheduleSourceTaskId!=="string")throw Error();
+        const source=await getPersonalAutomationService().authorizeLocalScheduleSource(session,input.localScheduleSourceTaskId,input.localScheduleAuthorization);
+        localScheduleSource=source;
+        if(source.employeeId!==employee.id || source.employeeVersion!==employee.version)throw Error();
+      }catch{return sendSseError(res,403,"personal_automation_authorization_changed","本地定时原授权已变化，任务未提交。请核对后重新设置。");}
     }
     const conversationScope = internal ? cleanInternalConversationScope(internal.conversationScope) : "";
     if (internal?.conversationScope && !conversationScope) throw runtimeRecoveryError("agent_turn_conversation_scope_invalid");
@@ -1023,7 +1110,12 @@ export function createDigitalEmployeeChatHandlers({
             confirmation: submittedApproval, context: confirmationContext(currentRoute, approvalSession.sessionId),
           }), route: currentRoute,
           sessionId: approvalSession.sessionId, employeeVersion: employee.version, permissionDigest: runtimePermissionDigest(session) });
-        if (source?.bindings.length) {
+        const nativeApproval = effectiveToolConfirmationService.approvedToolCall?.({ confirmation: submittedApproval,
+          context: confirmationContext(currentRoute, approvalSession.sessionId) })?.name === LOCAL_DELETE_TOOL_NAME;
+        if (nativeApproval && source?.nativeBinding) {
+          approvalInputSnapshot = { contractVersion: "tool-confirmation-input-snapshot.v1", channelId,
+            employeeVersion: employee.version, taskType: "digital_employee_chat", materialBindings: [approvedDeviceWorkspaceDescriptor(source)] };
+        } else if (source?.bindings.length) {
           approvalInputSnapshot = { contractVersion: "tool-confirmation-input-snapshot.v1", channelId,
             employeeVersion: employee.version, taskType: "desktop_material_chat", materialBindings: source.descriptors };
         }
@@ -1053,6 +1145,14 @@ export function createDigitalEmployeeChatHandlers({
     }
     let deviceWorkspaceMaterialDescriptor = null;
     let desktopSandboxDeviceSessionId = "";
+    const nativeContinuation = approvalInputSnapshot?.materialBindings.find(isApprovedDeviceWorkspaceContinuation);
+    const nativeSource = nativeContinuation ? verifyApprovedDeviceWorkspaceContinuation(nativeContinuation,
+      await approvalMaterialSource({ sourceTaskId: nativeContinuation.sourceTaskId, route: currentRoute,
+        sessionId: approvalSession.sessionId, employeeVersion: employee.version, permissionDigest: runtimePermissionDigest(session) })) : null;
+    if (nativeSource) {
+      desktopSandboxDeviceSessionId = desktopSandboxDeviceSessionIdFor(req, session, desktopSandboxDeviceSessionRegistry);
+      if (!desktopSandboxDeviceSessionId) return sendSseError(res, 409, "desktop_sandbox_device_session_unavailable", "本机审批续接需要当前设备会话；操作未执行。");
+    }
     if (input.deviceWorkspaceMaterial && !reuseApprovedMaterials) {
       if (channelId !== "desktop") {
         return sendSseError(res, 400, "device_workspace_material_not_available", "本地 Sandbox 工作区只能由 Desktop Channel 提交。");
@@ -1100,7 +1200,7 @@ export function createDigitalEmployeeChatHandlers({
       connection: {
         channelId,
         receiveMode: "authenticated_chat",
-        sourceSystemId: channelId === "desktop" ? "desktop-device-channel" : "digital-workforce-management",
+        sourceSystemId: localScheduleSource ? "local-personal-automation" : channelId === "desktop" ? "desktop-device-channel" : "digital-workforce-management",
         status: "connected",
       },
       employee,
@@ -1193,7 +1293,7 @@ export function createDigitalEmployeeChatHandlers({
       if (!effectiveToolConfirmationService.acceptApproval?.({ confirmation: submittedApproval,
         context: confirmationContext(currentRoute, approvalSession.sessionId), requestId,
         inputSnapshot: approvalInputSnapshot,
-        providerTimeoutPolicy: constrainProviderTimeoutPolicy(lease.timeoutPolicy, internal?.taskExecutionMaxMs ?? null) })) {
+        providerTimeoutPolicy: constrainProviderTimeoutPolicy(lease.timeoutPolicy, localScheduleSource?.taskExecutionMaxMs ?? internal?.taskExecutionMaxMs ?? null) })) {
         return sendSseError(res, 410, "tool_confirmation_unavailable", "操作确认已失效，请重新审核。");
       }
       // Concurrent first deliveries may have prepared different bodies. The
@@ -1237,6 +1337,7 @@ export function createDigitalEmployeeChatHandlers({
           userText: message,
           outputFormat: input.outputFormat,
           executionBudget: input.executionBudget,
+          localScheduleContext:localScheduleSource ? {sourceTaskId:input.localScheduleSourceTaskId,token:input.localScheduleAuthorization}:null,
         });
         turnDecision.turn.confirmationContext = persistentToolConfirmationContext(route, executionInput.session.sessionId);
         if (turnDecision.turn.toolConfirmation && persistentTaskExecution &&
@@ -1286,7 +1387,7 @@ export function createDigitalEmployeeChatHandlers({
             return submit();
           } : null,
           employee,
-          taskExecutionMaxMs: internal?.taskExecutionMaxMs ?? null,
+          taskExecutionMaxMs: localScheduleSource?.taskExecutionMaxMs ?? internal?.taskExecutionMaxMs ?? null,
           executionInput,
           materialBindings: durableMaterialBindings,
           model: lease.model,
@@ -1294,7 +1395,7 @@ export function createDigitalEmployeeChatHandlers({
           route,
           permissionDigest: runtimePermissionDigest(session),
           session,
-          sourceSystemId: channelId === "desktop" ? "desktop-device-channel" : "digital-workforce-management",
+          sourceSystemId: localScheduleSource ? "local-personal-automation" : channelId === "desktop" ? "desktop-device-channel" : "digital-workforce-management",
           taskType: approvalInputSnapshot?.taskType || (hasDesktopMaterial ? "desktop_material_chat" : "digital_employee_chat"),
           turnDecision,
         }) || null;
@@ -1317,6 +1418,11 @@ export function createDigitalEmployeeChatHandlers({
             taskInputDigest: canonicalTask.inputDigest,
             workspaceInputDigest: deviceWorkspaceMaterialDescriptor.payload.workspaceInputDigest,
           });
+        }
+        if (nativeSource && runtimeTask) {
+          const canonical = runtimeTaskService.readCanonicalExecutionTask(runtimeTask.id, { tenantScope: currentRoute.tenantScope });
+          writeSse(res, "device-sandbox-binding", { contractVersion: "device-sandbox-task-material-binding.v2", taskId: canonical.taskId,
+            taskInputDigest: canonical.inputDigest, workspaceInputDigest: nativeSource.nativeBinding.payload.workspaceInputDigest, sourceTaskId: nativeSource.taskId });
         }
         writeSse(res, "step", step("scope", "done", `已确认 ${session.name || "当前用户"} / ${session.department || "未映射部门"} 权限边界`, "governance"));
         writeSse(res, "step", step("lease", "done", `已通过 ${lease.providerRouteId} 签发服务端租约，${workerQuotaLabel(lease)}`, "governance"));
@@ -1570,8 +1676,14 @@ export function createDigitalEmployeeChatHandlers({
       runtimeTask: executionRuntimeTask,
       turnDecision,
     }) : null;
+    const authorizeTaskToolCall=async(toolCall,operation,allOperations)=>{
+      if(executionRuntimeTask?.sourceSystemId==="local-personal-automation"){
+        try{await getPersonalAutomationService().authorizeLocalScheduleSource(session,input.localScheduleSourceTaskId,input.localScheduleAuthorization);}catch{return {status:"blocked",reason:"personal_automation_authorization_changed"};}
+      }
+      return turnDispatcher.authorizeToolCall({allOperations,decision:authorizationDecision,operation,toolCall});
+    };
     const crmToolExecutor = createFxiaokeCrmReadonlyToolExecutor({
-      authorizeToolCall: (toolCall, operation, allOperations) => turnDispatcher.authorizeToolCall({ allOperations, decision: authorizationDecision, operation, toolCall }),
+      authorizeToolCall: authorizeTaskToolCall,
       employee,
       accessCheck: effectiveFxiaokeCrmAccessCheck,
       accessContext: {
@@ -1588,7 +1700,15 @@ export function createDigitalEmployeeChatHandlers({
       serviceClient: fxiaokeCrmServiceClient,
     });
     const managedSandboxToolExecutor = createManagedSandboxExecToolExecutor({
-      authorizeToolCall: (toolCall, operation, allOperations) => turnDispatcher.authorizeToolCall({ allOperations, decision: authorizationDecision, operation, toolCall }),
+      authorizeLocalWorkspaceCall: createLocalSandboxWorkspaceAuthorization({
+        resolveAuthorization: () => {
+          if (Date.parse(sandboxExecutionContext?.expiresAt || "") <= Date.now()) throw runtimeRecoveryError("desktop_sandbox_workspace_binding_expired");
+          return resolveLocalTaskAuthorization({ runtimeTask: executionRuntimeTask });
+        },
+        confirmationService: effectiveToolConfirmationService, confirmation: turnDecision.turn?.toolConfirmation,
+        confirmationContext: turnDecision.turn?.confirmationContext,
+      }),
+      authorizeToolCall: authorizeTaskToolCall,
       deviceSessionId: sandboxExecutionContext?.deviceSessionId,
       employee,
       prepareService: sandboxExecPrepareService,
@@ -1602,15 +1722,30 @@ export function createDigitalEmployeeChatHandlers({
       ? runtimeTaskService?.readCanonicalExecutionTask?.(automationTaskId, {
         tenantScope: (await sessionRepository.readVerifiedRoute(contextSource.session.sessionId)).tenantScope,
       }) : null;
-    const personalAutomationTool = createPersonalAutomationTool({
-      service: getPersonalAutomationService(), session, task: automationTask, idempotentEffectService, operationReceiptProjector,
+    const localAutomationExecutor = deviceExecutionRuntimeTools?.createForTask({employee,session,task:executionRuntimeTask,ownership:executionOwnership,platformOnly:true,
+      authorizeToolCall:async()=>({status:"blocked"}),authorizePlatformOperation:async({call,task:current})=>{
+        try {await getPersonalAutomationService().authorizeConversation(session,current.taskId);
+          if (call.toolId === FEISHU_AUTHORIZATION_TOOL_ID) return {status:current.sourceSystemId === "local-personal-automation" ? "blocked" : "allowed"};
+          await getPersonalAutomationService().authorizeLocalScheduleTask(session,current);
+          if(call.arguments?.callerEmployeeId){
+            if(!matchesLocalScheduleConfigContext(call.arguments,currentDigitalEmployees().find(item=>item.id===current.employeeId)))return {status:"blocked"};
+            if(call.arguments.employeeId && !currentDigitalEmployees().some(item=>item.id===call.arguments.employeeId && canInvokeDigitalEmployee?.({channelId:"desktop",employee:item,session})))return {status:"blocked"};
+          }else if(call.arguments?.action==="create" && call.arguments.employeeId!==current.employeeId)return {status:"blocked"};
+          return {status:"allowed"};}catch{return {status:"blocked"};}
+      }});
+    const localAutomationTool=createLocalPersonalAutomationTool({executor:localAutomationExecutor,task:automationTask,service:getPersonalAutomationService(),session,
+      resolveCaller:()=>currentDigitalEmployees().find(item=>item.id===automationTask?.employeeId),
+      availableTargets:()=>currentDigitalEmployees().filter(item=>canInvokeDigitalEmployee?.({channelId:"desktop",employee:item,session}))});
+    const personalAutomationTool = localAutomationTool || createPersonalAutomationTool({
+      service: getPersonalAutomationService(), session, task: automationTask, idempotentEffectService, operationReceiptProjector,allowCreation:false,
     });
     const toolExecutor = await createEmployeeToolExecutor({
       additionalExecutors: [crmToolExecutor, materialToolExecutor, managedSandboxToolExecutor, personalAutomationTool,
+        createFeishuAuthorizationTool({executor:localAutomationExecutor,task:automationTask}),
         deviceExecutionRuntimeTools?.createForTask({ employee, session, task: executionRuntimeTask, ownership: executionOwnership,
-          authorizeToolCall: (toolCall, operation, allOperations) => turnDispatcher.authorizeToolCall({ allOperations, decision: authorizationDecision, operation, toolCall }),
+          authorizeToolCall: authorizeTaskToolCall,
         })],
-      authorizeToolCall: (toolCall, operation, allOperations) => turnDispatcher.authorizeToolCall({ allOperations, decision: authorizationDecision, operation, toolCall }),
+      authorizeToolCall: authorizeTaskToolCall,
       currentUserToolCredentialLeaseService,
       employee,
       executionIdentity,
@@ -2422,6 +2557,19 @@ export function createDigitalEmployeeChatHandlers({
     return null;
   }
 
+  async function readConversationSubmission(req,res,url,employeeId) {
+    const session=requireSession(req,res);if(!session)return null;
+    const employee=currentDigitalEmployees().find(item=>cleanEmployeeId(item.id)===cleanEmployeeId(employeeId));
+    if(!employee)return sendJson(res,404,{ok:false,error:"digital_employee_not_found"});
+    if(typeof canInvokeDigitalEmployee==="function" && !canInvokeDigitalEmployee({channelId:"desktop",employee,session}))return sendJson(res,403,{ok:false,error:"digital_employee_access_required"});
+    const requestId=url.searchParams.get("requestId");
+    if(typeof requestId!=="string" || !/^[A-Za-z0-9_.:-]{1,240}$/.test(requestId))return sendJson(res,400,{ok:false,error:"conversation_submission_request_invalid"});
+    if(!runtimeTaskService?.readCanonicalExecutionTask)return sendJson(res,503,{ok:false,error:"runtime_task_service_unavailable"});
+    const route=resolveSessionRoute({channelId:"desktop",employeeId:employee.id,session,sessionKey:runtimeSessionKey({channelId:"desktop",employeeId:employee.id,session})});
+    try{return sendJson(res,200,{ok:true,contractVersion:"conversation-submission-status.v1",...await conversationSubmissionStatus({runtimeTaskService,sessionRepository,route,requestId})});}
+    catch{return sendJson(res,503,{ok:false,error:"conversation_submission_unavailable"});}
+  }
+
   async function readToolConfirmationSubmission(req, res, url, employeeId, encodedId) {
     const session = requireSession(req, res);
     if (!session) return null;
@@ -2607,11 +2755,11 @@ function requireDesktopMaterialBindingMatch(binding = {}, { admission = {}, task
   if (!matches) throw runtimeRecoveryError("task_material_binding_scope_mismatch");
 }
 
-function sandboxExecutionContextFor({ bindings = [], deviceSessionRegistry = null, runtimeTask = null, session = null } = {}) {
+function sandboxExecutionContextFor({ bindings = [], deviceSessionRegistry = null, runtimeTask = null, session = null, nativeSource = null } = {}) {
   const deviceBinding = Array.isArray(bindings)
     ? bindings.find((binding) => binding?.sourceKind === "device_workspace_input" && binding?.adapterId === "device-workspace-input.v1")
     : null;
-  const workspaceInputDigest = String(deviceBinding?.payload?.workspaceInputDigest || "").trim().toLowerCase();
+  const workspaceInputDigest = String((nativeSource?.nativeBinding || deviceBinding)?.payload?.workspaceInputDigest || "").trim().toLowerCase();
   const deviceSession = deviceSessionRegistry?.resolveTask?.({ runtimeTask, session });
   if (!/^[a-f0-9]{64}$/.test(workspaceInputDigest) || !/^dws_[a-f0-9]{32}$/.test(String(deviceSession?.deviceSessionId || ""))) {
     return null;
@@ -2619,12 +2767,13 @@ function sandboxExecutionContextFor({ bindings = [], deviceSessionRegistry = nul
   return Object.freeze({
     deviceSessionId: deviceSession.deviceSessionId,
     workspaceInputDigest,
+    expiresAt: (nativeSource?.nativeBinding || deviceBinding)?.expiresAt || "",
   });
 }
 
 function hasDeviceWorkspaceMaterialBinding(bindings = []) {
   return Array.isArray(bindings) && bindings.some((binding) =>
-    binding?.sourceKind === "device_workspace_input" && binding?.adapterId === "device-workspace-input.v1");
+    binding?.sourceKind === "device_workspace_input" && binding?.adapterId === "device-workspace-input.v1" || isApprovedDeviceWorkspaceContinuation(binding));
 }
 
 function sandboxExecutionContextFailureCode({ bindings = [], deviceSessionRegistry = null, runtimeTask = null, session = null } = {}) {

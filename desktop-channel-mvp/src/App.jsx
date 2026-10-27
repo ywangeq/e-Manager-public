@@ -37,6 +37,8 @@ import { TokenCredentialDialog } from "./components/TokenCredentialDialog.jsx";
 import { ProjectGroupWorkspace } from "./components/ProjectGroupWorkspace.jsx";
 import { EmployeeTaskFeed } from "./components/EmployeeTaskFeed.jsx";
 import { EmployeeConversationSheet } from "./components/EmployeeConversationSheet.jsx";
+import { TaskAuthorizationSettings } from "./components/TaskAuthorizationSettings.jsx";
+import { feishuAuthorizationNavigation } from "./lib/feishuAuthorizationNavigation.js";
 import { PersonalCockpit } from "./components/PersonalCockpit.jsx";
 import { EnterpriseLoginProgress } from "./components/EnterpriseLoginProgress.jsx";
 import { employeeFeedCards, employeeFeedConfirmations } from "./lib/employeeTaskFeed.js";
@@ -118,6 +120,10 @@ export function App() {
   const [requestTargetEmployeeId, setRequestTargetEmployeeId] = useState("");
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(ASSISTANT_EMPLOYEE_ID);
   const [employeeConversationOpen, setEmployeeConversationOpen] = useState(false);
+  const [authorizationRequest, setAuthorizationRequest] = useState(null);
+  const authorizationReturnSheet = useRef(null);
+  const conversationOpenRef = useRef(employeeConversationOpen);
+  conversationOpenRef.current = employeeConversationOpen;
   const [pendingInteractionId, setPendingInteractionId] = useState("");
   const [pendingInteractionNotice, setPendingInteractionNotice] = useState("");
   const [workspaceEmployeeId, setWorkspaceEmployeeId] = useState("");
@@ -172,6 +178,19 @@ export function App() {
   const confirmationSubmissionClaimsRef = useRef(new Set());
 
   const authenticated = systemStatus.authenticated || previewAuthenticated;
+  useEffect(() => {
+    setAuthorizationRequest(null);
+    authorizationReturnSheet.current = null;
+    if (!authenticated || previewMode !== "cockpit") return;
+    return desktopApi?.onFeishuAuthorizationRequested?.(value => {
+      const target = feishuAuthorizationNavigation(value, Number(systemStatus.actorContextVersion || 0));
+      if (!target) return;
+      if (authorizationReturnSheet.current === null) authorizationReturnSheet.current = conversationOpenRef.current;
+      setAuthorizationRequest(previous => ({ ...target, revision: (previous?.revision || 0) + 1 }));
+      // Do not run the sheet's normal close handler: it switches drafts/interaction.
+      setEmployeeConversationOpen(false);
+    });
+  }, [desktopApi, authenticated, previewMode, systemStatus.actorContextVersion]);
   const myTasks = useMyTasks(desktopApi, {
     actorContextVersion: Number(systemStatus.actorContextVersion || 0),
     authenticated,
@@ -630,6 +649,14 @@ export function App() {
     const next = await desktopApi.getSystemStatus().catch(() => ({ connected: false, authenticated: false }));
     const loginState = next.authenticated ? { phase: "idle" } : await desktopApi.getLoginState?.().catch(() => ({ phase: "idle" }));
     if (phaseRevision !== authPhaseRevision.current) return next;
+    if (next.reasonCode === "desktop_actor_changed") return { ...next, authenticated: false };
+    if (next.identityStatus === "unavailable") {
+      // Keep the current workspace/drafts, never turn this display into fresh auth.
+      setSystemStatus(current => ({ ...current, connected: false, offline: true, identityStatus: "unavailable" }));
+      setAuthError("暂时无法核验企业身份，连接恢复后将重新确认");
+      updateChannelStatus("blocked", "企业身份暂不可核验");
+      return { ...next, authenticated: false };
+    }
     setAuthPhase(loginState?.phase || "idle");
     if (!next.authenticated && !next.connected && loginState?.phase !== "waiting") {
       setAuthError("无法确认登录状态，请检查管理系统连接后重试");
@@ -1611,7 +1638,7 @@ export function App() {
                         </div>
                       ) : null}
 
-                      <div className={`composer ${embedded ? "workbench-composer has-assignment" : ""} ${dragActive ? "is-dragging" : ""}`}
+                      <div className={`composer has-authorization ${embedded ? "workbench-composer has-assignment" : ""} ${dragActive ? "is-dragging" : ""}`}
                         onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
                         {dragActive ? <span className="composer-drop-hint" role="status">松开即可添加文件或链接</span> : null}
                         {assignmentControl}
@@ -1624,6 +1651,7 @@ export function App() {
                           placeholder="发消息、粘贴链接，或拖入文件…"
                           rows={1}
                         />
+                        <TaskAuthorizationSettings desktopApi={desktopApi} employeeId={selectedEmployee?.id} actorContextVersion={systemStatus.actorContextVersion} authenticated={authenticated} />
                         <button type="button" className="send-button" title={sending ? "发送并加入任务队列" : "发送消息"} aria-label={sending ? "发送并加入任务队列" : "发送消息"} disabled={!inputText.trim() && !attachments.length && !selectedReusableMaterial} onClick={() => sendMessage()}>{embedded ? <ArrowUp size={19} weight="bold" /> : <PaperPlaneTilt size={18} weight="fill" />}</button>
                       </div>
                       {attachmentFeedback ? <div className={`attachment-feedback is-${attachmentFeedback.tone}`} role="status" aria-live="polite">{attachmentFeedback.text}</div> : null}
@@ -1676,7 +1704,11 @@ export function App() {
   );
 
   if (previewMode === "cockpit") {
-    return <><PersonalCockpit displayVersion={environment.displayVersion} employeeConversationState={{ employeeId: selectedEmployee.id, taskId: [...messages].reverse().find(message => message.role === "assistant" && !message.localNotice && !message.cardRecovery)?.taskId || "", pendingCardIds: [...employeeFeedCards(messages).filter(card => card.status === "draft" && Date.parse(card.expiresAt) > Date.now()), ...employeeFeedConfirmations(messages).filter(card => toolConfirmationPresentation(card).pending)].map(card => card.id), draftText: inputText, busy: sending, locked: deviceOperationActive || Boolean(materialPreparation) || attachments.length > 0 || Boolean(selectedReusableMaterial) }}
+    return <><PersonalCockpit authorizationRequest={authorizationRequest?.actorContextVersion === Number(systemStatus.actorContextVersion || 0) ? authorizationRequest : null} onReturnFromAuthorization={() => {
+      setAuthorizationRequest(null);
+      setEmployeeConversationOpen(authorizationReturnSheet.current === true);
+      authorizationReturnSheet.current = null;
+    }} displayVersion={environment.displayVersion} preserveFeishuOnLogout={environment.preserveFeishuOnLogout === true} employeeConversationState={{ employeeId: selectedEmployee.id, taskId: [...messages].reverse().find(message => message.role === "assistant" && !message.localNotice && !message.cardRecovery)?.taskId || "", pendingCardIds: [...employeeFeedCards(messages).filter(card => card.status === "draft" && Date.parse(card.expiresAt) > Date.now()), ...employeeFeedConfirmations(messages).filter(card => toolConfirmationPresentation(card).pending)].map(card => card.id), draftText: inputText, busy: sending, locked: deviceOperationActive || Boolean(materialPreparation) || attachments.length > 0 || Boolean(selectedReusableMaterial) }}
       renderEmployeeConversation={({ employeeId, taskId, assignmentControl, view, onOpenChat }) => employeeId === selectedEmployee.id && !employeeConversationOpen
         ? ["feed", "progress"].includes(view) ? <EmployeeTaskFeed progressOnly={view === "progress"} employee={selectedEmployee} messages={messages} busy={sending}
           taskId={taskId} task={myTaskById.get(taskId)?.employeeId === employeeId ? myTaskById.get(taskId) : null}
@@ -1715,7 +1747,7 @@ export function App() {
   return (
     <main className={`desktop-canvas ${expanded ? "is-expanded" : "is-collapsed"}`}>
       {expanded ? (
-        <section className="assistant-panel" aria-label="思谋数字员工桌面助手">
+        <section className="assistant-panel" aria-label="数字员工桌面助手">
           <header className="panel-header">
             <div className="window-drag-region">
               <span className={`connection-dot ${authenticated ? "is-online" : "is-local"}`} />
@@ -1738,7 +1770,7 @@ export function App() {
                   {unsignedUpdateAction === "open" ? <File size={16} /> : <DownloadSimple size={16} />}
                 </button>
               ) : null}
-              {authenticated ? <button type="button" className="icon-button" title="退出登录" aria-label="退出登录" disabled={loggingOut} onClick={handleLogout}><SignOut size={17} /></button> : null}
+              {authenticated ? <button type="button" className="icon-button" title={environment.preserveFeishuOnLogout ? "退出企业登录（保留飞书授权）" : "退出企业登录并注销本机飞书"} aria-label={environment.preserveFeishuOnLogout ? "退出企业登录（保留飞书授权）" : "退出企业登录并注销本机飞书"} disabled={loggingOut} onClick={handleLogout}><SignOut size={17} /></button> : null}
               {authenticated ? (<>
                 <button type="button" className="icon-button" title="个人驾驶舱" aria-label="打开个人驾驶舱" onClick={() => void desktopApi?.openCockpit?.()} disabled={!desktopApi}><CirclesFour size={18} /></button>
                 {personalAutomations.some(a => a.employeeId === selectedEmployee.id) ? <button type="button" className="icon-button" title="个人定时任务" aria-label="查看当前员工的个人定时任务" onClick={() => openAutomation()}><Clock size={18} /></button> : null}

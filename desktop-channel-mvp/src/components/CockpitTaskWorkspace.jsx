@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ArrowClockwise, X } from "@phosphor-icons/react";
+import { ArrowClockwise, X } from "@phosphor-icons/react";
+import { GroupPendingCard } from "./GroupPendingCard.jsx";
+import { TaskListRow } from "./TaskListRow.jsx";
 import { TaskDetails } from "./MyTasksSheet.jsx";
 import { PersonalAutomationsPanel } from "./PersonalAutomationsPanel.jsx";
 import { cockpitLoadedWorkItems, cockpitFilterItems, cockpitTaskTitle } from "../lib/personalCockpitModel.js";
@@ -10,12 +12,12 @@ import { cockpitRecordTimeLabel } from "../lib/cockpitProgressPresentation.js";
 import { useAutomationReportRead } from "../hooks/useAutomationReportRead.js";
 import "./cockpit-task-workspace.css";
 
-export function CockpitTaskWorkspace({ myTasks, sources, desktopApi, filter, onFilter, selectedTaskId, onSelectTask, selectedAutomation, onOpenGoal, onOpenAutomation, onOpenInteraction }) {
+export function CockpitTaskWorkspace({ myTasks, sources, desktopApi, filter, onFilter, selectedTaskId, onSelectTask, selectedAutomation, onOpenGoal, onOpenAutomation, onOpenInteraction, employees = [] }) {
   const detailRef = useRef(null);
   const selectedRecordRef = useRef(null);
   const [query, setQuery] = useState("");
   const items = useMemo(() => cockpitLoadedWorkItems(myTasks, sources), [myTasks.page, myTasks.phase, sources.goals, sources.goalPhase, sources.automations, sources.automationPhase, sources.interactions, sources.interactionPhase, sources.notifications]);
-  const rows = cockpitFilterItems(items, filter, query);
+  const rows = cockpitFilterItems(items, filter, query, employees);
   const currentRecord = rows.find(row => ["task", "delivery"].includes(row.kind) && row.item.id === selectedTaskId);
   useEffect(() => { if (currentRecord) selectedRecordRef.current = { row: currentRecord, filter, query }; }, [currentRecord, filter, query]);
   const selectedRecord = currentRecord || (myTasks.details?.[selectedTaskId]?.phase === "ready" &&
@@ -56,14 +58,18 @@ export function CockpitTaskWorkspace({ myTasks, sources, desktopApi, filter, onF
     </div>
     <p className="cockpit-source-note">当前已加载的任务、目标与未读汇报；Group 内部步骤在目标详情查看。</p>
     {sources.notifications?.length >= 100 ? <p className="cockpit-source-note">本次显示最多 100 条汇报，未读优先；打开后自动已阅，刷新可继续查看。</p> : null}
-    {myTasks.phase === "error" || sources.goalPhase === "error" || sources.automationPhase === "error" || sources.interactionPhase === "error" ? <p role="status" className="cockpit-source-error">部分来源暂不可用，列表仅显示已成功读取的来源。</p> : null}
+    {myTasks.phase === "error" || sources.goalPhase === "error" || sources.automationPhase === "error" || ["error", "partial"].includes(sources.interactionPhase) ? <p role="status" className="cockpit-source-error">{sources.interactionPhase === "partial" ? "Group 待办暂不可用，员工待办仍可处理。" : "部分来源暂不可用，列表仅显示已成功读取的来源。"}</p> : null}
     <div className={`cockpit-work-layout${selected ? " has-detail" : ""}`}><div className="cockpit-work-list-pane"><div className="cockpit-work-list">{rows.map((row) => {
+      if (row.kind === "group_interactions") return <GroupPendingCard key={`${myTasks.actorIdentity}:${row.key}`} entry={row} employees={employees} onOpenInteraction={onOpenInteraction} onOpenGoal={onOpenGoal} />;
       const steps = row.item.projection?.steps || [];
       const progress = steps.length ? `${steps.filter((step) => step.status === "completed").length}/${steps.length} 步已完成` : "";
-      return <button type="button" key={row.key} className={selectedTaskId === row.item.id && ["task", "delivery"].includes(row.kind) ? "is-selected" : ""} aria-expanded={["task", "delivery"].includes(row.kind) ? selectedTaskId === row.item.id : undefined} onClick={() => row.kind === "interaction" ? onOpenInteraction?.(row.item) : row.kind === "goal" ? onOpenGoal(row.item.goalId) : row.kind === "automation" ? onOpenAutomation(row.item) : onSelectTask(selectedTaskId === row.item.id ? "" : row.item.id)}>
-        <span><strong title={row.title}>{row.title}</strong><small>{row.kind === "interaction" ? row.action : row.kind === "goal" ? "Group 协作" : row.kind === "automation" ? "定时规则异常" : row.item.employeeName || "数字员工"}{progress ? ` · ${progress}` : ""}{row.kind !== "goal" && row.item.nextGate ? ` · ${row.item.nextGate}` : ""}</small><small>{cockpitRecordTimeLabel(row)}</small></span>
-        <em data-tone={cockpitStatusTone(row.status)}>{row.kind === "interaction" ? row.action : row.status === "attention_required" ? "需要处理" : (row.kind === "task" ? row.item.statusLabel : null) || runStatusLabel(row.status)}</em><ArrowRight size={15} />
-      </button>;
+      return <TaskListRow key={row.key} title={row.title}
+        selected={selectedTaskId === row.item.id && ["task", "delivery"].includes(row.kind)}
+        expanded={["task", "delivery"].includes(row.kind) ? selectedTaskId === row.item.id : undefined}
+        onSelect={() => row.kind === "interaction" ? onOpenInteraction?.(row.item) : row.kind === "goal" ? onOpenGoal(row.item.goalId) : row.kind === "automation" ? onOpenAutomation(row.item) : onSelectTask(selectedTaskId === row.item.id ? "" : row.item.id)}
+        subtitle={<>{row.kind === "interaction" ? row.action : row.kind === "goal" ? "Group 协作" : row.kind === "automation" ? "定时规则异常" : row.item.employeeName || "数字员工"}{progress ? ` · ${progress}` : ""}{row.kind !== "goal" && row.item.nextGate ? ` · ${row.item.nextGate}` : ""}</>}
+        meta={cockpitRecordTimeLabel(row)} tone={cockpitStatusTone(row.status)}
+        statusLabel={row.kind === "interaction" ? row.action : row.status === "attention_required" ? "需要处理" : (row.kind === "task" ? row.item.statusLabel : null) || runStatusLabel(row.status)} />;
     })}</div>
     {!rows.length ? <p className="cockpit-empty">{myTasks.phase === "loading" || sources.goalPhase === "loading" ? "正在同步工作事项…" : "当前范围没有匹配的工作事项。"}</p> : null}
     </div>

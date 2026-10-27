@@ -1,6 +1,6 @@
 import { Edit3, RotateCcw, Save, Settings2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { aiModelLevels, aiProviderRoutes, digitalEmployees as catalogDigitalEmployees, preReviewWorkers } from "../data/catalog";
+import { aiModelLevels, digitalEmployees as catalogDigitalEmployees, preReviewWorkers } from "../data/catalog";
 import { statusClass } from "../lib/consoleCatalog";
 import {
   copyWorker,
@@ -10,9 +10,11 @@ import {
   fetchSystemWorkers,
   formatUpdatedAt,
   levelOptionsForModel,
+  isProviderRouteSelectable,
   maxWorkersPerEmployee,
   modelOptionsForProvider,
   providerLabel,
+  providerOptionsForCatalog,
   resourcePayloadFromDraft,
   routingLabel,
   schedulePresetValue,
@@ -58,6 +60,8 @@ export default function SystemWorkersView({
         status: "ready",
         updatedAt: data.updatedAt || new Date().toISOString(),
         access: data.access || null,
+        modelCatalog: data.modelCatalog || [],
+        providerRoutes: data.providerRoutes || [],
         departmentDirectory: data.departmentDirectory || null,
         pendingRuntimeConfigRevisions: data.pendingRuntimeConfigRevisions || [],
       });
@@ -87,7 +91,10 @@ export default function SystemWorkersView({
       .filter((employee, index, source) => source.findIndex((item) => item.id === employee.id) === index),
     [employeeById, workerDrafts],
   );
-  const providerOptions = useMemo(() => Array.from(new Set(workerDrafts.map((worker) => worker.provider))).sort(), [workerDrafts]);
+  const providerFilterOptions = useMemo(() => Array.from(new Set(workerDrafts.map((worker) => worker.provider))).sort(), [workerDrafts]);
+  const modelCatalog = runtimeState.status === "ready" ? runtimeState.modelCatalog || [] : [];
+  const providerRoutes = runtimeState.status === "ready" ? runtimeState.providerRoutes || [] : [];
+  const providerOptions = providerOptionsForCatalog(modelCatalog, providerRoutes);
   const statusOptions = useMemo(() => Array.from(new Set([...workerStatusOptions, ...workerDrafts.map((worker) => worker.status)])).sort(), [workerDrafts]);
   const requestTypeOptions = useMemo(
     () => Array.from(new Set([...workerRequestTypeOptions, ...workerDrafts.flatMap((worker) => worker.assignedRequestTypes || [])])),
@@ -137,6 +144,10 @@ export default function SystemWorkersView({
   }
 
   function startEdit(worker) {
+    if (runtimeState.status !== "ready") {
+      setFeedback("请先恢复服务端 Worker 配置读取后再编辑。");
+      return;
+    }
     if (worker.access?.canEdit === false) {
       setFeedback("当前账号只能查看这条 Worker 配置。");
       return;
@@ -159,11 +170,11 @@ export default function SystemWorkersView({
   }
 
   function changeProvider(provider) {
-    const nextModel = modelOptionsForProvider(provider)[0];
-    const nextLevels = nextModel ? levelOptionsForModel(nextModel.model) : aiModelLevels;
+    const nextModel = modelOptionsForProvider(provider, modelCatalog)[0];
+    const nextLevels = nextModel ? levelOptionsForModel(nextModel.model, provider, modelCatalog) : aiModelLevels;
     updateDraft({
       provider,
-      preferredProviderRouteId: "",
+      preferredProviderRouteId: nextModel?.providerRouteId || providerRoutes.find((route) => route.provider === provider && isProviderRouteSelectable(route))?.id || "",
       model: nextModel?.model || "",
       reasoningEffort: nextModel?.defaultLevelId || nextLevels[0]?.id || "",
       credentialPolicy: credentialPolicyOptions(provider)[0],
@@ -171,7 +182,7 @@ export default function SystemWorkersView({
   }
 
   function changeModel(modelName) {
-    const levels = levelOptionsForModel(modelName);
+    const levels = levelOptionsForModel(modelName, draft.provider, modelCatalog);
     updateDraft({ model: modelName, reasoningEffort: levels[0]?.id || "" });
   }
 
@@ -260,7 +271,7 @@ export default function SystemWorkersView({
             <span>供应商</span>
             <select value={providerFilter} onChange={(event) => setProviderFilter(event.target.value)}>
               <option value="all">全部供应商</option>
-              {providerOptions.map((provider) => (
+              {providerFilterOptions.map((provider) => (
                 <option key={provider} value={provider}>
                   {providerLabel(provider)}
                 </option>
@@ -485,9 +496,9 @@ export default function SystemWorkersView({
                   credentialPolicies={credentialPolicyOptions(draft.provider)}
                   departmentOptions={departmentOptions}
                   draft={draft}
-                  levelOptions={levelOptionsForModel(draft.model)}
-                  modelOptions={modelOptionsForProvider(draft.provider)}
-                  providerRouteOptions={aiProviderRoutes.filter((route) => route.provider === draft.provider)}
+                  levelOptions={levelOptionsForModel(draft.model, draft.provider, modelCatalog)}
+                  modelOptions={modelOptionsForProvider(draft.provider, modelCatalog)}
+                  providerRouteOptions={providerRoutes.filter((route) => route.provider === draft.provider && isProviderRouteSelectable(route))}
                   providerOptions={providerOptions}
                   requestTypeOptions={requestTypeOptions}
                   resourceLimits={draft.resourcePolicy?.limits || null}

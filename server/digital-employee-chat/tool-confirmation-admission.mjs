@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { conversationTaskId } from "../agent-runtime/runtime-task-submission-projector.mjs";
+import { referenceTaskConfirmationContext } from "../agent-runtime/reference-task-interactions.mjs";
 
 export function confirmationContext(route, sessionId, taskId = "") {
   return { tenantScope: route.tenantScope, sessionKey: `${route.routeDigest}:${sessionId}`, employeeId: route.employeeId, actorId: route.actorSubjectDigest, taskId };
@@ -14,9 +15,11 @@ export function findConfirmationTask({ runtimeTaskService, route, sessionId, req
 export function createAcceptedExecutionVerifier(runtimeTaskService, now = () => Date.now()) {
   return ({ context, executionInputBinding, inputDigest, executeBeforeMs }) => {
     const task = runtimeTaskService?.readCanonicalExecutionTask?.(context.taskId, { tenantScope: context.tenantScope });
+    const expectedSessionKey = task && ["group_step","group_consultation"].includes(task.taskType) && task.sessionId === null
+      ? referenceTaskConfirmationContext(task).sessionKey : `${String(task?.submissionScope).replace(/^route:/, "")}:${task?.sessionId}`;
     if (!task || !["queued", "running", "waiting"].includes(task.status) || now() >= executeBeforeMs
       || task.employeeId !== context.employeeId || task.actorSubjectDigest !== context.actorId
-      || `${String(task.submissionScope).replace(/^route:/, "")}:${task.sessionId}` !== context.sessionKey) return false;
+      || expectedSessionKey !== context.sessionKey) return false;
     const contextBinding = digest(`${context.sessionKey}:${context.employeeId}:${context.actorId}`);
     return (!inputDigest || inputDigest === task.inputDigest)
       && executionInputBinding === digest(`${contextBinding}:${task.executionInputRef?.refId}`)

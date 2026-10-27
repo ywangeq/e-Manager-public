@@ -42,6 +42,13 @@ function validate(value, digest) {
   if (!/^[a-f0-9]{64}$/.test(value.efficiencyKey || "")) fail();
   normalizeRuntimeToolEfficiencySource(value.efficiencySource);
   normalizeRuntimeSafeActivitySnapshot(value.activitySnapshot);
+  if(value.executionInputState){
+    const state=value.executionInputState;
+    for(const field of ["deliveredIds","processedIds"]){
+      if(!Array.isArray(state[field]) || state[field].some(id=>typeof id!=="string" || !id || id.length>160) || new Set(state[field]).size!==state[field].length)fail();
+    }
+    if(state.processedIds.some(id=>!state.deliveredIds.includes(id)))fail();
+  }
   const ids = new Set();
   for (const call of value.pendingCalls) {
     if (!call || call.type !== "function_call" || typeof call.call_id !== "string" || !call.call_id.trim() || call.call_id !== call.call_id.trim().slice(0, 160) ||

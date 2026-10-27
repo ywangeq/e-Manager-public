@@ -54,6 +54,7 @@ export function createSkillEmployeeReviewHandlers({
   systemImportSnapshot,
   systemImportStoreFailure,
   systemImportStorePath,
+  systemImportPersistence,
   unsafePayload,
 }) {
   const summarizeMountedSkillHints = createMountedSkillSummarizer({
@@ -123,7 +124,7 @@ export function createSkillEmployeeReviewHandlers({
       agentPreReviews: pendingDrafts.map((draft) => draft.agentPreReview).filter(Boolean),
       qualityEvents: skillAgentPreReview.listQualityEvents(),
       evaluationDatasetDecisions: evaluationDatasetReviewHandlers.decisionMap(),
-      persistence: {
+      persistence: systemImportPersistence?.descriptor ?? {
         kind: systemImportStorePath ? "mvp-file-store" : "mvp-process-memory",
         productionReady: false,
         path: systemImportStorePath ? "data/local/system-import-state.json" : "",

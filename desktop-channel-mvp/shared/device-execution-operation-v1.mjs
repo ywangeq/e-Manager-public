@@ -23,21 +23,38 @@ export function deviceExecutionOperationDigest(claim) {
 
 // Validation is transport-neutral. Authentication and canonical task/lease
 // authority belong to the caller, never to identifiers supplied in this claim.
-export function normalizeDeviceExecutionClaim(value, descriptor, now = Date.now()) {
+export function deviceExecutionClaimBindingFailureCode(value, descriptor) {
   if (!plain(value) || Object.keys(value).length !== fields.length || fields.some(key => !Object.hasOwn(value, key)) ||
     value.contractVersion !== DEVICE_EXECUTION_OPERATION_VERSION ||
     ![value.taskId, value.toolCallId, value.toolId, value.operationId].every(value => typeof value === "string" && id.test(value)) ||
     ![value.adapterDigest, value.operationDigest, value.taskInputDigest, value.actorDigest, value.deviceSessionDigest]
       .every(value => typeof value === "string" && digest.test(value)) ||
-    value.toolId !== descriptor.toolId || value.operationId !== descriptor.operationId ||
-    value.adapterDigest !== deviceExecutionAdapterDigest(descriptor) ||
-    typeof value.expiresAt !== "string" || !Number.isFinite(Date.parse(value.expiresAt)) ||
-    !Number.isFinite(now) || Date.parse(value.expiresAt) <= now || Date.parse(value.expiresAt) - now > 120_000) return null;
+    typeof value.expiresAt !== "string" || !Number.isFinite(Date.parse(value.expiresAt))) return "device_execution_claim_shape_invalid";
+  if (value.toolId !== descriptor.toolId || value.operationId !== descriptor.operationId ||
+    value.adapterDigest !== deviceExecutionAdapterDigest(descriptor)) return "device_execution_operation_mismatch";
   try {
     const normalized = descriptor.normalizeInput(value.input);
-    if (stable(normalized) !== stable(value.input) || value.operationDigest !== deviceExecutionOperationDigest(value)) return null;
-    return Object.freeze({ ...value, input: Object.freeze(normalized) });
-  } catch { return null; }
+    if (stable(normalized) !== stable(value.input)) return "device_execution_input_mismatch";
+    if (value.operationDigest !== deviceExecutionOperationDigest(value)) return "device_execution_digest_invalid";
+  } catch { return "device_execution_input_invalid"; }
+  return "";
+}
+
+// Center-only wall-clock lifetime check. Desktop validates the binding above,
+// then uses a server-issued budget and live Center authority, never its date.
+export function deviceExecutionClaimFailureCode(value, descriptor, now = Date.now()) {
+  const code = deviceExecutionClaimBindingFailureCode(value, descriptor);
+  if (code) return code;
+  if (!Number.isFinite(now)) return "device_execution_claim_shape_invalid";
+  if (Date.parse(value.expiresAt) <= now) return "device_execution_claim_expired";
+  if (Date.parse(value.expiresAt) - now > 120_000) return "device_execution_claim_window_invalid";
+  return "";
+}
+
+export function normalizeDeviceExecutionClaim(value, descriptor, now = Date.now()) {
+  if (deviceExecutionClaimFailureCode(value, descriptor, now)) return null;
+  try { return Object.freeze({ ...value, input: Object.freeze(descriptor.normalizeInput(value.input)) }); }
+  catch { return null; }
 }
 
 export function boundedDeviceExecutionResult(value, descriptor) {

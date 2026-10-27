@@ -1,0 +1,10 @@
+.device-execution-notices { position: fixed; z-index: 10000; top: 48px; right: 16px; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 72px); overflow: auto; display: grid; gap: 8px; }
+.device-execution-notice { background: var(--panel, #fff); color: var(--text, #202124); border: 1px solid var(--border, #dadce0); border-radius: 12px; box-shadow: 0 4px 18px #00000016; padding: 12px 14px; font-size: 13px; line-height: 1.5; }
+.device-execution-notice header, .device-execution-notice strong { display: flex; align-items: center; gap: 8px; }
+.device-execution-notice header { justify-content: space-between; }
+.device-execution-notice button { display: grid; place-items: center; min-width: 32px; min-height: 32px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+.device-execution-notice button:hover { background: var(--row-bg, #f1f3f4); }
+.device-execution-notice button:focus-visible, .device-execution-notice summary:focus-visible { outline: 2px solid #1a73e8; outline-offset: 2px; }
+.device-execution-notice p { margin: 6px 0 10px; }
+.device-execution-notice summary { cursor: pointer; }
+.device-execution-notice code { display: block; overflow-wrap: anywhere; margin-top: 6px; user-select: text; font-size: 12px; }

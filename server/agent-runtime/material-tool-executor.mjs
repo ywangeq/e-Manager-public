@@ -898,7 +898,7 @@ function createMaterialToolExecutor({
   }
 
   function availableOutputArtifacts() {
-    return outputArtifacts.slice(0, 3);
+    return outputArtifacts.slice();
   }
 
   function completionEvidence() {

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { createSystemImportPersistence } from "./system-import-persistence.mjs";
 import path from "node:path";
 import { inspectPublishedSkillHarnessReadiness } from "./agent-runtime/published-skill-harness-readiness.mjs";
 import { resolveDigitalWorkforceDataDir } from "./local-data-root.mjs";
@@ -17,15 +17,13 @@ export async function checkPublishedSkillHarnesses() {
 }
 
 async function readPublishedSkills(filePath) {
+  const persistence = createSystemImportPersistence({
+    storePath: filePath, mode: process.env.SYSTEM_IMPORT_STORE_MODE || "json", readOnly: true,
+  });
   try {
-    const state = JSON.parse(await readFile(filePath, "utf8"));
-    return Object.values(state?.publishedBusinessSkills || {}).map((skill) => (
-      recoveredSkillHeadForReadiness(skill, state)
-    ));
-  } catch (error) {
-    if (error?.code === "ENOENT") return [];
-    throw error;
-  }
+    const state = persistence.load();
+    return Object.values(state.publishedBusinessSkills || {}).map(skill => recoveredSkillHeadForReadiness(skill, state));
+  } finally { persistence.close(); }
 }
 
 function recoveredSkillHeadForReadiness(skill = {}, state = {}) {

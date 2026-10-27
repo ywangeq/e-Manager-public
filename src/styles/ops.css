@@ -1270,10 +1270,24 @@
 
 .ops-runtime-metrics {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  row-gap: 12px;
   margin: 0;
   border-left: 1px solid var(--line);
 }
+
+.ops-runtime-score-rules {
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.6;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.ops-runtime-score-rules p { margin: 3px 0; }
+.ops-runtime-score-rules strong { color: var(--text); }
+.ops-task-bar .is-canceled { background: var(--muted); }
+.ops-task-bar .is-active { background: var(--blue); }
 
 .ops-runtime-metrics div {
   min-width: 0;

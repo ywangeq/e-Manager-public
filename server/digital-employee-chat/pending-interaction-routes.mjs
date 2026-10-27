@@ -3,7 +3,7 @@ import { confirmationContext } from "./tool-confirmation-admission.mjs";
 // Repositories remain authoritative. The overview must never carry card schema,
 // arguments or an execution capability; the conversation re-reads current cards.
 export function createPendingInteractionRoutes({ requireSession, sendJson, currentDigitalEmployees, canInvokeDigitalEmployee,
-  resolveSessionRoute, sessionRepository, parameterRepository, confirmationService, cleanEmployeeId } = {}) {
+  resolveSessionRoute, sessionRepository, parameterRepository, confirmationService, cleanEmployeeId, listReferenceInteractions = null } = {}) {
   async function read(employee, session) {
     if (!parameterRepository?.listDrafts || !confirmationService?.pendingRequests) throw new Error("pending_interaction_repository_unavailable");
     const route = resolveSessionRoute({channelId:"desktop",employeeId:employee.id,session});
@@ -40,7 +40,12 @@ export function createPendingInteractionRoutes({ requireSession, sendJson, curre
           }
         }
       }
-      return sendJson(res,200,{ok:true,contractVersion:"pending-interactions.v1",interactions,count:interactions.length});
+      const unavailableSources = [];
+      if(listReferenceInteractions) {
+        try { interactions.push(...await listReferenceInteractions(session)); }
+        catch { unavailableSources.push("group"); }
+      }
+      return sendJson(res,200,{ok:true,contractVersion:"pending-interactions.v1",interactions,count:interactions.length,unavailableSources});
     } catch { return sendJson(res,503,{ok:false,error:"pending_interactions_unavailable"}); }
   }
   return Object.freeze({list});

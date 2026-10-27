@@ -10,12 +10,15 @@ const BUCKETS = [
 ];
 const dateKey = (ms) => new Date(ms + OFFSET_MS).toISOString().slice(0, 10);
 
-export function opsAnalyticsWindow({ days = 7, endDate = "", asOf = new Date().toISOString() } = {}) {
+export function opsAnalyticsWindow({ days = 7, startDate = "", endDate = "", asOf = new Date().toISOString() } = {}) {
   const now = Date.parse(asOf);
-  const count = Number(days);
   const end = endDate || dateKey(now);
   const endStart = Date.parse(`${end}T00:00:00+08:00`);
-  if (!Number.isFinite(now) || ![7, 14, 30].includes(count) || !/^\d{4}-\d{2}-\d{2}$/.test(end) ||
+  const explicitStart = startDate ? Date.parse(`${startDate}T00:00:00+08:00`) : null;
+  const count = startDate ? (endStart - explicitStart) / DAY_MS + 1 : Number(days);
+  const validStart = !startDate || /^\d{4}-\d{2}-\d{2}$/.test(startDate) && Number.isFinite(explicitStart) && dateKey(explicitStart) === startDate;
+  const validCount = startDate ? Number.isInteger(count) && count >= 1 && count <= 30 : [7, 14, 30].includes(count);
+  if (!Number.isFinite(now) || !validStart || !validCount || !/^\d{4}-\d{2}-\d{2}$/.test(end) ||
     !Number.isFinite(endStart) || dateKey(endStart) !== end || end > dateKey(now)) {
     throw new Error("ops_analytics_window_invalid");
   }
@@ -57,8 +60,8 @@ function project(source) {
 
 // Read-only projection of canonical tasks; no new store, migration, task payload or candidate limit.
 export function createOpsTaskAnalyticsReader(database) {
-  return function summarize({ tenantScope, days = 7, endDate = "", employeeId = "", asOf } = {}) {
-    const window = opsAnalyticsWindow({ days, endDate, asOf });
+  return function summarize({ tenantScope, days = 7, startDate = "", endDate = "", employeeId = "", asOf } = {}) {
+    const window = opsAnalyticsWindow({ days, startDate, endDate, asOf });
     const totals = accumulator();
     const daily = new Map(window.dates.map((date) => [date, accumulator()]));
     const employees = new Map();

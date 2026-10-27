@@ -1,3 +1,4 @@
+import { isDeviceExecutionFailureCode } from "../../desktop-channel-mvp/shared/device-operation-failures.mjs";
 const ATTEMPT = /^device_read_[a-f0-9]{64}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 
@@ -29,7 +30,13 @@ export function createDeviceExecutionTransport({ sessions, dispatch, isManagedHt
     async claim({ requestContext } = {}) {
       const ctx = context(requestContext), identity = ctx && sessions.identity(ctx);
       if (!identity) return blocked();
-      try { return { ok: true, dispatch: await dispatch.claimNext(identity) }; } catch { return blocked(); }
+      try {
+        const next = await dispatch.claimNext(identity, {includeTiming:true});
+        if (!next) return {ok:true, dispatch:null};
+        const {timing, ...operation} = next;
+        // Top-level additive field: old clients retain their exact dispatch shape.
+        return {ok:true, dispatch:operation, ...(timing ? {timing} : {})};
+      } catch { return blocked(); }
     },
     async validate({ attemptId, body, requestContext } = {}) {
       const ctx = context(requestContext), identity = ctx && sessions.identity(ctx);
@@ -39,7 +46,9 @@ export function createDeviceExecutionTransport({ sessions, dispatch, isManagedHt
     async complete({ attemptId, body, requestContext } = {}) {
       const ctx = context(requestContext), identity = ctx && sessions.identity(ctx);
       const fields = body?.status === "completed" ? ["operationDigest", "status", "result"] : ["operationDigest", "status"];
+      if (body?.status !== "completed" && body?.failureCode !== undefined) fields.push("failureCode");
       if (!identity || !ATTEMPT.test(attemptId || "") || !exact(body, fields) || !DIGEST.test(body.operationDigest) ||
+        (body.failureCode !== undefined && !isDeviceExecutionFailureCode(body.failureCode)) ||
         !["completed", "failed", "canceled"].includes(body.status)) return blocked();
       try { return await dispatch.complete(identity, { ...body, attemptId }); } catch { return blocked(); }
     },

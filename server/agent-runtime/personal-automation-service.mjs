@@ -1,6 +1,7 @@
+import { createLocalPersonalAutomationAuthorization } from "./local-personal-automation-authorization.mjs";
 import { PERSONAL_AUTOMATION_CONTRACT, automationDigest, automationError, automationScope, normalizeAutomationRequest, personalSlotIdentity, TERMINAL_TASK_STATES } from "./personal-automation-contract.mjs";
 import { latestIntervalSlot } from "./interval-due-slot.mjs";
-import { createRuntimeTaskExecutionInputResolver } from "./runtime-task-execution-input-resolver.mjs";
+import { createRuntimeTaskExecutionInputResolver, readCanonicalTaskMessage } from "./runtime-task-execution-input-resolver.mjs";
 import { taskMaterialBindingsRequireSourceAccess } from "./task-material-binding.mjs";
 import { conversationTaskId } from "./runtime-task-submission-projector.mjs";
 import { personalAutomationOutputSummary, unavailableAutomationOutputSummary } from "./personal-automation-output-projection.mjs";
@@ -9,7 +10,8 @@ import { employeeSkillAuthorizationDigest } from "./skill-authorization-scope.mj
 export function createPersonalAutomationService({ repository, ownerRepository, instructionStore = null, runtimeTaskService, sessionRepository,
   taskRepository = null,
   resolveRoute, resolveEmployee, canInvoke, resolveRecoverySession, permissionDigest, resolveSkillScope = () => [], readDesktopPresence = () => null,
-  allowDeviceDispatch = false, allowManualDispatch = false, now = () => new Date().toISOString() }) {
+  localAuthorizationKey = null, allowDeviceDispatch = false, allowManualDispatch = false, now = () => new Date().toISOString() }) {
+  const localProof=localAuthorizationKey ? createLocalPersonalAutomationAuthorization({key:localAuthorizationKey,now:()=>Date.parse(now())}):null;
   const inputResolver = createRuntimeTaskExecutionInputResolver({ sessionRepository, resolveEmployee });
   const scopeFor = session => automationScope(resolveRoute({ session, employeeId: "personal-automations", channelId: "desktop" }));
   const employeeDigest = employee => automationDigest([employee.version, employee.permissionScope, employee.toolBindings || employee.tools, employee.skills, employee.skillIds, employee.mountedSkills, employee.runtimeBinding, resolveSkillScope(employee)]);
@@ -49,11 +51,11 @@ export function createPersonalAutomationService({ repository, ownerRepository, i
       lastTaskId:definition.lastTaskId, budget:definition.budget, notificationPolicy:"terminal_runs", missedSlotPolicy:"latest_only",
       dispatchOwner:executionOwner(definition.employeeId),manualExecutionAvailable:allowDeviceDispatch && allowManualDispatch && executionOwner(definition.employeeId)==="device" };
   }
-  async function sourceInput(definition) {
+  async function sourceInput(definition,{readOnly=false}={}) {
     const task = runtimeTaskService.readCanonicalExecutionTask(definition.sourceTaskId, {tenantScope:definition.tenantScope});
     if (!task || task.actorIssuer !== definition.actorIssuer || task.actorSubjectDigest !== definition.actorSubjectDigest ||
       task.employeeId !== definition.employeeId || task.sessionId !== definition.sessionId) throw automationError("personal_automation_input_unavailable");
-    const resolved = await inputResolver.resolve(task);
+    const resolved = readOnly ? await readCanonicalTaskMessage({task,sessionRepository}) : await inputResolver.resolve(task);
     if (definition.version === 2) {
       const content = instructionStore?.read({refId:definition.instructionRef,sessionId:definition.sessionId,routeDigest:resolved.route.routeDigest});
       if (typeof content !== "string" || instructionStore.digest(content) !== definition.instructionDigest) throw automationError("personal_automation_input_unavailable");
@@ -161,7 +163,7 @@ export function createPersonalAutomationService({ repository, ownerRepository, i
   function list(session) {
     const scope = scopeFor(session);
     const definitions = repository.list(scope), byId = new Map(definitions.map(value => [value.automationId, value]));
-    return {contractVersion:"personal-automation-page.v1",automations:definitions.map(project),notifications:repository.notifications(scope).map(value => ({ ...value,
+    return {contractVersion:"personal-automation-page.v1",automations:definitions.filter(value=>value.reasonCode!=="migrated_to_device").map(project),notifications:repository.notifications(scope).map(value => ({ ...value,
       output: taskRepository ? personalAutomationOutputSummary({ repository: taskRepository, scope, definition: byId.get(value.automationId), taskId: value.taskId, now: now() }) : unavailableAutomationOutputSummary(),
     }))};
   }
@@ -171,6 +173,8 @@ export function createPersonalAutomationService({ repository, ownerRepository, i
   }
   async function change(session,id,request) {
     if (!request || Object.keys(request).some(k => !["action","expectedRevision"].includes(k))) throw automationError("personal_automation_request_invalid");
+    const original=repository.get(scopeFor(session),id);
+    if(original?.reasonCode==="migrated_to_device")throw automationError("personal_automation_terminal");
     if(request.action==="reauthorize") {
       const current=repository.get(scopeFor(session),id);
       if(!current)throw automationError("personal_automation_not_found");
@@ -190,6 +194,47 @@ export function createPersonalAutomationService({ repository, ownerRepository, i
       await sourceInput(current);
     }
     return project(repository.change(scopeFor(session),id,request.expectedRevision,request.action,now()));
+  }
+  async function issueLocalAuthorization(session,taskId,expiresAt,definition=null) {
+    if(!localProof)throw automationError("personal_automation_not_active");
+    const task=await authorizeConversation(session,taskId), employee=requireEmployee(session,task.employeeId,task.employeeVersion);
+    if(!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt)<=Date.parse(now()) || Date.parse(expiresAt)-Date.parse(now())>90*86400000)throw automationError("personal_automation_time_invalid");
+    return localProof.seal({sourceTaskId:taskId,employeeId:task.employeeId,employeeVersion:task.employeeVersion,scope:scopeFor(session),
+      permissionDigest:definition?.permissionDigest||permissionDigest(session),scopeDigest:definition?.scopeDigest||employeeDigest(employee),
+      authorizationScopeDigest:definition?.authorizationScopeDigest||employeeSkillAuthorizationDigest(employee,resolveSkillScope(employee)),
+      taskExecutionMaxMs:definition?.budget.taskExecutionTotalMs||task.providerTimeoutPolicy.taskExecutionTotalMs,expiresAt});
+  }
+  async function authorizeLocalScheduleSource(session,taskId,token) {
+    if(!localProof)throw automationError("personal_automation_not_active");
+    const proof=localProof.open(token),task=await authorizeConversation(session,taskId);
+    if(proof.sourceTaskId!==taskId || proof.employeeId!==task.employeeId || proof.employeeVersion!==task.employeeVersion ||
+      automationDigest(proof.scope)!==automationDigest(scopeFor(session)) || proof.permissionDigest!==permissionDigest(session))throw automationError("personal_automation_authorization_changed");
+    requireEmployee(session,proof.employeeId,proof.employeeVersion,proof.scopeDigest,proof.authorizationScopeDigest);
+    if(!Number.isSafeInteger(proof.taskExecutionMaxMs) || proof.taskExecutionMaxMs<1)throw automationError("personal_automation_authorization_changed");
+    return {...task,taskExecutionMaxMs:proof.taskExecutionMaxMs};
+  }
+  async function authorizeLocalScheduleTask(session,task) {
+    if(task.sourceSystemId!=="local-personal-automation")return true;
+    const resolved=await inputResolver.resolve(task),context=resolved.entry.message.localScheduleContext;
+    await authorizeLocalScheduleSource(session,context?.sourceTaskId,context?.token);return true;
+  }
+  async function exportForDevice(session,id) {
+    let definition=repository.get(scopeFor(session),id);if(!definition)throw automationError("personal_automation_not_found");
+    if(definition.reasonCode==="migrated_to_device")throw automationError("personal_automation_terminal");
+    // Migration copies owned local-rule content, never a future execution grant.
+    // Terminal records are display references and can never become live rules.
+    const historyOnly=!["active","paused"].includes(definition.state) || executionOwner(definition.employeeId)!=="device";
+    let source=null;
+    try{source=await sourceInput(definition,{readOnly:true});}catch(error){if(!historyOnly)throw error;}
+    if(repository.isBusy(definition))throw automationError("personal_automation_busy");
+    const record=repository.exportLocalRecord(scopeFor(session),id);
+    const notifications=record.notifications.map(value=>({...value,output:taskRepository?personalAutomationOutputSummary({repository:taskRepository,scope:scopeFor(session),definition,taskId:value.taskId,now:now()}):unavailableAutomationOutputSummary()}));
+    return {...project(definition),snapshotDigest:automationDigest([definition,repository.detail(scopeFor(session),id).runs]),cursorAfter:definition.cursorAfter,historyOnly,executionInstruction:source?.userText||"",legacyDefinition:record.definition,runs:record.runs,notifications};
+  }
+  function transferToDevice(session,id,request) {
+    if(!request || Object.keys(request).sort().join(",")!=="expectedRevision,snapshotDigest,token" || !/^[a-f0-9]{64}$/.test(request.token) || !/^[a-f0-9]{64}$/.test(request.snapshotDigest))throw automationError("personal_automation_request_invalid");
+    const value=repository.transferToDevice(scopeFor(session),id,request.expectedRevision,now(),automationDigest(request.token),request.snapshotDigest);
+    return {...project(value),receivingDeviceDigest:value.localMigrationDigest,snapshotDigest:value.localMigrationSnapshotDigest};
   }
   async function runOnce() {
     if (repository.enabled === false) return;
@@ -359,6 +404,6 @@ export function createPersonalAutomationService({ repository, ownerRepository, i
       taskIds:contextTasks.map(member => member.taskId),inputEntryIds:contextTasks.map(member => member.executionInputRef.refId),
     }};
   }
-  return Object.freeze({create,createFromConversation,authorizeConversation,authorizeScheduledRun,list,detail,change,runOnce,dispatchDevice,runManually,executionOwner,resolveTaskInput,
+  return Object.freeze({create,createFromConversation,authorizeConversation,authorizeScheduledRun,list,detail,change,runOnce,dispatchDevice,runManually,executionOwner,resolveTaskInput,exportForDevice,transferToDevice,issueLocalAuthorization,authorizeLocalScheduleSource,authorizeLocalScheduleTask,
     markRead:(session,id,taskId) => repository.markRead(scopeFor(session),id,taskId,now())});
 }

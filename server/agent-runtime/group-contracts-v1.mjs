@@ -356,7 +356,7 @@ export function normalizeGroupAcceptance(value) {
 
 export function normalizeGroupQuestion(value) {
   const version = "group-question.v1";
-  const v = groupObject(value, [...SCOPE_FIELDS, "questionId", "runId", "planRevision", "instructionRevision", "senderStepId", "recipientKind", "recipientEmployeeId", "messageId", "replyTo", "bodyRef", "answerRef", "contextArtifactIds", "required", "deadline", "status", "casRevision"], version);
+  const v = groupObject(value, [...SCOPE_FIELDS, "questionId", "runId", "planRevision", "instructionRevision", "senderStepId", "recipientKind", "recipientEmployeeId", "messageId", "replyTo", "bodyRef", "answerRef", "contextArtifactIds", "required", "deadline", "status", "casRevision", "execution", "followupOf", "messages", "inputClosed"], version);
   const recipientKind = groupEnum(v.recipientKind, ["user", "employee"]);
   const recipientEmployeeId = v.recipientEmployeeId === null ? null : groupId(v.recipientEmployeeId);
   if ((recipientKind === "employee") !== (recipientEmployeeId !== null)) throw groupContractError("group_question_recipient_invalid");
@@ -372,7 +372,40 @@ export function normalizeGroupQuestion(value) {
     recipientKind, recipientEmployeeId, messageId: groupId(v.messageId), replyTo,
     bodyRef: normalizeGroupContentRef(v.bodyRef), answerRef, contextArtifactIds: ids(v.contextArtifactIds),
     required: v.required, deadline: timestamp(v.deadline), status, casRevision: groupInteger(v.casRevision),
+    ...(v.execution ? { execution: normalizeGroupQuestionExecution(v.execution) } : {}),
+    ...(v.followupOf ? {followupOf: normalizeGroupFollowup(v.followupOf)} : {}),
+    ...(v.messages !== undefined ? {messages: normalizeGroupMessages(v.messages)} : {}),
+    ...(v.inputClosed !== undefined ? {inputClosed: groupBoolean(v.inputClosed)} : {}),
   });
+}
+
+function groupBoolean(value) {
+  if (typeof value !== "boolean") throw groupContractError("group_boolean_invalid");
+  return value;
+}
+function normalizeGroupFollowup(value) {
+  const v=groupObject(value,["questionId","answerRef"]);
+  return {questionId:groupId(v.questionId),answerRef:normalizeGroupContentRef(v.answerRef)};
+}
+function normalizeGroupMessages(value) {
+  if (!Array.isArray(value)) throw groupContractError("group_field_unsupported");
+  const seen=new Set();
+  return value.map(item=>{
+    const v=groupObject(item,["messageId","bodyRef","createdAt","status"]), messageId=groupId(v.messageId);
+    if(seen.has(messageId))throw groupContractError("group_idempotency_conflict"); seen.add(messageId);
+    return {messageId,bodyRef:normalizeGroupContentRef(v.bodyRef),createdAt:timestamp(v.createdAt),status:groupEnum(v.status,["queued","delivered","processed"])};
+  });
+}
+// Append-only supplemental inputs and their delivery progress do not rewrite
+// the original immutable task input. All other question fields stay bound.
+export function groupQuestionCreationSnapshot(question, messageId) {
+  const {messages, inputClosed, ...immutable}=question;
+  return {...immutable,status:"open",casRevision:0,answerRef:null,replyTo:null,messageId};
+}
+
+function normalizeGroupQuestionExecution(value) {
+  const v = groupObject(value, ["senderTaskId", "recipientTaskId", "recipientEmployeeVersion", "toolCallId"]);
+  return Object.fromEntries(["senderTaskId", "recipientTaskId", "recipientEmployeeVersion", "toolCallId"].map(key => [key, groupId(v[key])]));
 }
 
 export function groupContentDigest(value) {

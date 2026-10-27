@@ -98,6 +98,12 @@ export function projectGroupRunSafe({run: input, plan: planInput, actor, taskRep
     runId:run.runId, goalId:run.goalId, groupId:run.groupId, groupVersion:run.groupVersion,
     planId:run.planId, planRevision:run.planRevision, casRevision:run.casRevision,
     delivery, acceptance: run.acceptance || null, reviewerGroup, activation:run.activation, cancellationRequested:run.cancelRequested, status, steps, activities,
+    consultations:(taskRepository.groups?.listQuestions?.(actor,run.runId)||[]).filter(q=>q.execution).map(q=>({
+      questionId:q.questionId,senderStepId:q.senderStepId,recipientEmployeeId:q.recipientEmployeeId,
+      taskId:q.execution.recipientTaskId,casRevision:q.casRevision,
+      ...(q.followupOf?{followupOf:{questionId:q.followupOf.questionId}}:{}),
+      messages:(q.messages||[]).map(({messageId,status})=>({messageId,status})),inputClosed:q.inputClosed===true,status:run.cancelRequested?"canceled":q.status==="open"&&Date.parse(q.deadline)<=new Date(now).getTime()?"expired":q.status,deadline:q.deadline,
+    })),
   });
 }
 

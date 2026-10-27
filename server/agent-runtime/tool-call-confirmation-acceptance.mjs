@@ -1,4 +1,5 @@
 import { normalizeMaterialBindingDescriptors } from "./task-material-binding.mjs";
+import { isApprovedDeviceWorkspaceContinuation } from "./approved-device-workspace-continuation.mjs";
 
 // References only; the existing encrypted approval owns the immutable admission input.
 export function normalizeConfirmationInputSnapshot(value) {
@@ -11,7 +12,7 @@ export function normalizeConfirmationInputSnapshot(value) {
       !Array.isArray(value.materialBindings)) return null;
     const materialBindings = value.materialBindings.length ? normalizeMaterialBindingDescriptors(value.materialBindings) : [];
     if (materialBindings.length && value.channelId !== "desktop") return null;
-    const taskType = materialBindings.some(binding => binding.sourceKind !== "device_workspace_input")
+    const taskType = materialBindings.some(binding => binding.sourceKind !== "device_workspace_input" && !isApprovedDeviceWorkspaceContinuation(binding))
       ? "desktop_material_chat" : "digital_employee_chat";
     if (value.taskType !== taskType) return null;
     const snapshot = { contractVersion: value.contractVersion, channelId: value.channelId,

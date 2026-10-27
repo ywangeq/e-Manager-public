@@ -66,7 +66,7 @@ export async function startGroupRunDemo({ objective, inputRefs = [], employees =
     ? { continuation, idempotencyKey: idempotencyKey || `${suffix}` }
     : { objective, ...(!continuation ? { members: selectedEmployees.map(employee => ({ employeeId: employee.id, employeeVersion: employee.version })) } : {}),
       reviewerGroup, planningHints, inputRefs, ...(continuation ? { continuation } : {}), idempotencyKey: idempotencyKey || `${suffix}`,
-      budget:{ maxSteps:16, maxParallel:2, maxRepairRounds:1, maxQuestions:2, maxTokens:2000, maxDurationMs:120000, maxCostMicros:10000 }, completionConditions:["group-summary-ready"], resourceScope:[] };
+      budget:{ maxSteps:16, maxParallel:2, maxRepairRounds:1, maxQuestions:2, maxTokens:2000, maxCostMicros:10000 }, completionConditions:["group-summary-ready"], resourceScope:[] };
   const planning = await post("/api/group-studio/messages", body, fetcher);
   if (planning.planning === "pending") {
     const error = new Error("agent_turn_pending"); error.code = "agent_turn_pending";

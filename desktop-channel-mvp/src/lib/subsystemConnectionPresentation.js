@@ -37,6 +37,19 @@ function personalAssociationPresentation(connection) {
     unavailable: ["暂无法验证", "attention", "暂时无法验证本机飞书登录，请检查网络后重试。"],
     checking: ["正在验证", "active", "正在检测本机登录并匹配企业账号…"],
   };
+  if (connection.reasonCode === "feishu_association_connection_unavailable") return {
+    label: "已关联 · 连接异常", tone: "attention",
+    message: "账号关联保留，网络或服务暂不可用。恢复后可继续使用，无需重复扫码。",
+    action: "check", actionLabel: "检查连接", actionable: (connection.actions || []).includes("check"),
+    canDisconnect: (connection.actions || []).includes("disconnect"),
+  };
+  if (connection.reasonCode === "feishu_center_identity_unavailable") return {
+    label: connection.state === "disconnected" ? "关联尚未完成" : "已关联 · 待核验", tone:"attention",
+    message:connection.state === "disconnected" ? "数字中心暂不可用，关联尚未完成。请稍后重新核验，无需重复扫码。" : "数字中心暂不可用，无法核验当前账号。已保存的关联记录保留，请稍后检查；无需重复扫码。",
+    action:connection.state === "disconnected" ? "connect" : "check", actionLabel:"重新核验",
+    actionable:(connection.actions || []).includes(connection.state === "disconnected" ? "connect" : "check"),
+    canDisconnect:Boolean(connection.authenticatedAt) && (connection.actions || []).includes("disconnect"),
+  };
   const [label, tone, message] = states[connection.state] || PRESENTATION.unknown;
   const reconnect = ["disconnected", "expired", "account_blocked", "not_configured", "configuration_required", "permission_denied"].includes(connection.state);
   const action = reconnect ? "connect" : "check";

@@ -6,11 +6,11 @@ const ACTIONS = ["create","list","detail","pause","resume","disable","reauthoriz
 const fail = code => ({ok:false,status:"blocked",toolId:TOOL_ID,error:code});
 
 // A Center application-service adapter. The shared Runtime only dispatches this Tool.
-export function createPersonalAutomationTool({service,session,task,idempotentEffectService,operationReceiptProjector,now = () => new Date().toISOString()}) {
+export function createPersonalAutomationTool({service,session,task,idempotentEffectService,operationReceiptProjector,now = () => new Date().toISOString(), allowCreation = true}) {
   if (!service || !session || task?.channelId !== "desktop" || task.taskType !== "digital_employee_chat") return null;
   const scheduled = task.sourceSystemId === "personal-automation";
   if (scheduled && typeof service.authorizeScheduledRun !== "function") return null;
-  const actions = scheduled ? ["list","detail","pause","disable"] : ACTIONS;
+  const actions = scheduled ? ["list","detail","pause","disable"] : allowCreation ? ACTIONS : ["list","detail","pause","disable"];
   const taskId = task.taskId || task.id;
   const authorize = async () => scheduled ? service.authorizeScheduledRun(session,taskId)
     : {task:await service.authorizeConversation(session,taskId)};

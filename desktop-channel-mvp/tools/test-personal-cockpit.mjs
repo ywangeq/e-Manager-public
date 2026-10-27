@@ -191,6 +191,7 @@ slots.length = 0;
 effects.length = 0;
 pending = [];
 const cockpitApi = {
+  getPendingInteractions:async()=>({ok:true,interactions:[],unavailableSources:[]}),
   groupStudio: { history: async () => ({ ok: true, items: [
     { goalId: "draft-goal", title: "待采纳目标", status: "draft" },
     { goalId: "accepted-goal", title: "已验收目标", status: "run", projection: { status: "accepted", acceptance: { decidedAt: "2026-09-29T01:00:00Z" }, steps: [] } },
@@ -333,6 +334,10 @@ assert.equal(cockpitAttention({automations}).length,0,"schedule failures belong 
 // Exercise the integrated task controls against the canonical callbacks.
 const taskSource = await readFile(new URL("../src/components/CockpitTaskWorkspace.jsx", import.meta.url), "utf8");
 const taskCode = await transformWithEsbuild(taskSource, "CockpitTaskWorkspace.jsx", { loader: "jsx", format: "cjs", jsx: "automatic" });
+const rowModule = {exports: {}};
+const rowSource = await readFile(new URL("../src/components/TaskListRow.jsx", import.meta.url), "utf8");
+const rowCode = await transformWithEsbuild(rowSource, "TaskListRow.jsx", {loader:"jsx",format:"cjs",jsx:"automatic"});
+vm.runInNewContext(rowCode.code, {module:rowModule,exports:rowModule.exports,require:name=>name==="react/jsx-runtime"?{jsx,jsxs:jsx}:{ArrowRight:"ArrowRight"}});
 const taskModule = {exports: {}};
 const actions = [];
 vm.runInNewContext(taskCode.code, {
@@ -340,6 +345,7 @@ vm.runInNewContext(taskCode.code, {
   require: name => name === "react" ? {useState: v => [v, () => {}], useMemo: fn => fn(), useRef: v => ({current: v}), useEffect: fn => fn()}
     : name === "react/jsx-runtime" ? {jsx, jsxs: jsx}
     : name.includes("personalCockpitModel") ? {cockpitWorkItems, cockpitLoadedWorkItems, cockpitFilterItems, cockpitTaskTitle}
+    : name.includes("TaskListRow") ? rowModule.exports
     : name.includes("MyTasksSheet") ? {TaskDetails: "TaskDetails"}
     : name.includes("PersonalAutomationsPanel") ? {PersonalAutomationsPanel: "PersonalAutomationsPanel"}
     : name.includes("useAutomationReportRead") ? {useAutomationReportRead: () => ""}
@@ -524,11 +530,13 @@ console.log('all pending interactions, including 4+ cards, remain in the full at
   const state={phase:'ready',detail:{result:{text:body},artifacts:[{artifactId:'file'}],events:[{seq:1}],lastSeq:1}};
   const tree=nodes(component.exports.TaskDetails({state,task:{status:'completed'}}));
   const markdown=tree.find(node=>node.type==='MarkdownMessage'),file=tree.find(node=>node.type==='ArtifactDeliveryEntry'),runtime=tree.find(node=>node.type==='details');
+  assert(!nodes(component.exports.TaskDetails({state,task:{status:'completed'},onFeedback(){}})).some(node=>node.type==='TaskFeedbackActions'), 'historical references without a canonical revision must not offer an invalid feedback write');
+  assert(nodes(component.exports.TaskDetails({state,task:{status:'completed',revision:1},onFeedback(){}})).some(node=>node.type==='TaskFeedbackActions'));
   assert.equal(markdown.props.content,body,'the complete report reaches the existing Markdown renderer');
   assert(tree.indexOf(markdown)<tree.indexOf(runtime) && tree.indexOf(file)<tree.indexOf(runtime),'outputs precede operational metadata');
   assert.equal(runtime.props.open,undefined,'execution details start collapsed');
   assert(!text(tree).includes('安全结果'));
-  assert(text(component.exports.TaskDetails({state:{phase:'ready',detail:{events:[],artifacts:[]}},task:{status:'failed'}})).includes('暂无可查看的产物'));
+  assert(text(component.exports.TaskDetails({state:{phase:'ready',detail:{status:'failed',events:[],artifacts:[]}},task:{status:'failed'}})).includes('本次任务未完成，未交付产物。'));
 }
 
 {
@@ -560,3 +568,47 @@ const loginTree = renderCockpit(true, { authenticated: false, authPhase: "idle",
 assert.ok(loginTree.some(node => node.type === "button" && text(node).includes("企业认证登录")));
 assert.ok(loginTree.some(node => node.props?.role === "alert" && text(node).includes("连接失败")));
 console.log("Cockpit login presentation: startup/waiting/restoring hide login; settled failure restores login with alert.");
+
+// A partial Group source must preserve actionable ordinary cards through the
+// hook, overview and full list, and clear the warning after recovery.
+slots.length=0;effects.length=0;pending=[];
+const partialApi={groupStudio:{history:async()=>({ok:true,items:[]})},personalAutomations:async()=>({ok:true,automations:[]}),
+  getPendingInteractions:async()=>({ok:true,interactions:pendingItems,unavailableSources:['group']})};
+render(partialApi);await settled();
+assert.equal(render().interactionPhase,'partial');assert.equal(render().interactions.length,5);
+assert.equal(cockpitLoadedWorkItems({phase:'ready',page:{tasks:[]}},render()).length,5);
+focusListener();assert.equal(render().interactionPhase,'partial','background poll retains valid partial cards');await settled();
+partialApi.getPendingInteractions=async()=>({ok:true,interactions:pendingItems,unavailableSources:[]});
+focusListener();await settled();assert.equal(render().interactionPhase,'ready');
+console.log('Group outage: hook and full list retain five ordinary interactions, then recover to ready');
+
+
+// Execute the real Cockpit navigation handlers. This is not native layout acceptance.
+slots.length = 0; effects.length = 0; pending = [];
+let navigationReturns = 0;
+const originalConversation = { employeeId: "employee-a", draftText: "retained draft", taskId: "task-original" };
+const navigationProps = { employeeConversationState: originalConversation, onReturnFromAuthorization: () => navigationReturns++ };
+let navigationTree = renderCockpit(true, navigationProps);
+navigationTree.find(node => node.props?.["aria-label"] === "Group Studio 工作台").props.onClick();
+navigationTree = renderCockpit(true, navigationProps);
+assert.equal(navigationTree.find(node => node.type === "ProjectGroupWorkspace").props.employeeConversationState, originalConversation);
+const requestOne = { actorContextVersion: 3, permissionType: "user", permissions: ["minutes"], revision: 1 };
+renderCockpit(true, { ...navigationProps, authorizationRequest: requestOne });
+navigationTree = renderCockpit(true, { ...navigationProps, authorizationRequest: requestOne });
+assert.equal(navigationTree.find(node => node.props?.className === "cockpit-group-workspace").props.hidden, true);
+assert.equal(navigationTree.find(node => node.props?.className === "cockpit-group-workspace").props.style.display, "none");
+assert.equal(navigationTree.find(node => node.type === "ProjectGroupWorkspace").props.employeeConversationState, originalConversation);
+let authorizationPage = navigationTree.find(node => node.type === "SubsystemConnections");
+assert.equal(authorizationPage.props.initialSelectedId, "lark-cli-openapi");
+assert.equal(authorizationPage.props.authorizationRequest, requestOne);
+const requestTwo = { ...requestOne, permissionType: "application", permissions: ["calendar"], revision: 2 };
+renderCockpit(true, { ...navigationProps, authorizationRequest: requestTwo });
+navigationTree = renderCockpit(true, { ...navigationProps, authorizationRequest: requestTwo });
+assert.equal(navigationTree.find(node => node.type === "SubsystemConnections").props.authorizationRequest, requestTwo);
+navigationTree.find(node => node.type === "button" && text(node) === "返回助理").props.onClick();
+navigationTree = renderCockpit(true, navigationProps);
+assert.equal(navigationReturns, 1);
+assert.equal(navigationTree.find(node => node.props?.className === "cockpit-group-workspace").props.hidden, false);
+assert.equal(navigationTree.find(node => node.type === "ProjectGroupWorkspace").props.employeeConversationState, originalConversation);
+assert.equal(navigationTree.some(node => node.type === "SubsystemConnections"), false);
+console.log("Cockpit authorization: exact local target, repeat request, original Group mount and conversation context retained, return original screen passed");

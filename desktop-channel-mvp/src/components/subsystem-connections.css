@@ -93,3 +93,19 @@
 .subsystem-capability-switch button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--cockpit-line); border-radius: 16px; background: transparent; color: inherit; cursor: pointer; }
 .subsystem-capability-switch button[aria-pressed="true"] { background: var(--cockpit-selected); border-color: currentColor; }
 .subsystem-capability-switch button span { font-size: 12px; opacity: .75; }
+
+.feishu-authorization table { width: 100%; border-collapse: collapse; text-align: left; }
+.feishu-authorization td { overflow-wrap: anywhere; padding: 4px; }
+.feishu-authorization .feishu-qr a { display: inline-block; margin-left: 0; overflow-wrap: anywhere; }
+@media (max-width: 500px) { .feishu-qr { flex-wrap: wrap; } .feishu-qr img { width: 160px; height: 160px; } }
+
+.feishu-scope-request { margin: 12px 0; }
+.feishu-scope-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; font-size: 12px; }
+.feishu-scope-filters label { display: grid; gap: 4px; }
+.feishu-scope-filters input, .feishu-scope-filters select { min-height: 32px; max-width: 240px; color: var(--cockpit-ink); background: var(--cockpit-surface); border: 1px solid var(--cockpit-line); border-radius: 6px; padding: 4px 8px; }
+.feishu-scope-table { margin-top: 10px; max-height: 320px; overflow: auto; }
+.feishu-scope-table th { position: sticky; top: 0; background: var(--cockpit-surface); padding: 8px 4px; font-size: 12px; }
+.feishu-scope-table td { border-bottom: 1px solid var(--cockpit-line); font-size: 12px; }
+.feishu-scope-table code { overflow-wrap: anywhere; }
+.feishu-scope-table small { display: block; color: var(--cockpit-muted); }
+.feishu-scope-table input[type="checkbox"] { width: 24px; height: 24px; }

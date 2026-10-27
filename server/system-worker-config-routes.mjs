@@ -61,6 +61,8 @@ export function createSystemWorkerConfigHandlers({
       ok: true,
       contractVersion: CONTRACT_VERSION,
       workers: visibleWorkers,
+      modelCatalog: aiModelCatalog,
+      providerRoutes: currentProviderRoutes(),
       departmentDirectory,
       pendingRuntimeConfigRevisions: runtimeConfigService.revisionsForEmployee()
         .filter((revision) => revision.status === "pending_review")
@@ -423,7 +425,7 @@ export function createSystemWorkerConfigHandlers({
 function validateWorkerConfig(input = {}, { aiModelCatalog, aiProviderRoutes, departmentIds, worker }) {
   const provider = text(input.provider);
   const model = aiModelCatalog.find((item) => item.provider === provider && item.model === text(input.model));
-  if (!model) return invalid("system_worker_model_invalid", "请选择当前 Provider 支持的模型。");
+  if (!model || model.selectionUnavailableReason) return invalid("system_worker_model_invalid", "请选择当前 Provider 支持的模型。");
 
   const reasoningEffort = text(input.reasoningEffort);
   if (!model.supportedLevelIds?.includes(reasoningEffort)) {

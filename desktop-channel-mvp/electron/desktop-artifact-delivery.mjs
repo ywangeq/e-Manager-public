@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
-import { link, lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 const DELIVERY_CONTRACT_VERSION = "digital-employee-task-artifact.v1";
+const MAX_MARKDOWN_PREVIEW_BYTES = 1024 * 1024;
 const MAX_ARTIFACT_BYTES = 128 * 1024 * 1024;
 const OPEN_PATH_TIMEOUT_MS = 10_000;
 const MAX_PENDING_DELIVERIES = 64;
@@ -51,7 +52,7 @@ export function createDesktopArtifactDeliveryService({
   async function deliver(input = {}) {
     const reference = normalizeReference(input);
     const action = input?.action;
-    if (!reference || !["materialize", "open", "reveal"].includes(action)) return failure("invalid_reference");
+    if (!reference || !["materialize", "open", "reveal", "preview"].includes(action)) return failure("invalid_reference");
     const actorContext = normalizeActorContext(currentActorContext());
     if (!actorContext.actorKey) return failure("authentication_required");
     if (pendingDeliveries >= MAX_PENDING_DELIVERIES) return failure("busy");
@@ -62,7 +63,10 @@ export function createDesktopArtifactDeliveryService({
       try {
         if (generation !== deliveryGeneration) throw deliveryError("authentication_changed");
         assertActorContext(actorContext);
-        return await performDelivery(reference, action, actorContext);
+        const result = await performDelivery(reference, action, actorContext);
+        assertActorContext(actorContext);
+        if (generation !== deliveryGeneration) throw deliveryError("authentication_changed");
+        return result;
       } catch (error) {
         return failure(publicFailureStatus(error));
       } finally {
@@ -82,6 +86,24 @@ export function createDesktopArtifactDeliveryService({
       if (controller.signal.aborted) throw deliveryError("authentication_changed");
       assertActorContext(actorContext);
       const workspacePath = localArtifactPath(reference, actorContext, artifact);
+      if (action === "preview") {
+        if (!["text/markdown", "text/plain"].includes(artifact.mimeType) ||
+            ![".md", ".markdown"].includes(path.extname(artifact.fileName).toLowerCase())) return failure("preview_not_supported", artifact);
+        if (artifact.sizeBytes > MAX_MARKDOWN_PREVIEW_BYTES) return failure("preview_too_large", artifact);
+        const directory = path.join(tempRoot, crypto.randomUUID());
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        try {
+          const destinationPath = path.join(directory, artifact.fileName);
+          await writeVerifiedArtifact({ actorContext, artifact, controller, destinationPath, reference, publishMode: "rename" });
+          const bytes = await readFile(destinationPath);
+          let content;
+          try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+          catch { throw deliveryError("preview_invalid_text"); }
+          if (controller.signal.aborted) throw deliveryError("authentication_changed");
+          assertActorContext(actorContext);
+          return { ...success("previewed", artifact), preview: { format: "markdown", content } };
+        } finally { await rm(directory, { recursive: true, force: true }).catch(() => {}); }
+      }
       if (action === "open" && !artifact.canOpen) return failure("open_not_allowed", artifact);
       if (action === "reveal") {
         if (artifact.localAvailability !== "landed") return failure("local_unavailable", artifact);

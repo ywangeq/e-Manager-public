@@ -7,12 +7,17 @@ const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@-]*$/;
 const TERMINAL_STATUSES = new Set(["blocked", "completed", "failed", "rejected", "target_rejected"]);
 const ACTIVITY_STATUSES = new Set(["started", ...TERMINAL_STATUSES]);
 const ACTION_PRESENTATION = Object.freeze({
+  "conversation.interaction.read": "读取本任务人工答复",
   "enterprise.describe": "读取企业操作定义",
   "enterprise.invoke": "调用企业 Tool",
   "enterprise.search": "查询可用企业操作",
   "group.artifact.list": "读取组内产出清单",
   "group.artifact.read": "读取组内已发布产出",
   "group.input.read": "读取已授权输入产物",
+  "group.consultation.start": "发起组内咨询",
+  "group.consultation.followup": "追问组内成员",
+  "group.consultation.message": "补充咨询信息",
+  "group.consultation.wait": "取得或等待咨询答复",
   "material.prepare": "准备本轮材料",
   "runner.execute": "执行受管运行操作",
   "skill.run": "执行已挂载 Skill",

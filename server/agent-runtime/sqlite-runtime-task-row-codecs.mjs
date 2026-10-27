@@ -145,10 +145,16 @@ function runtimeEfficiencyMatchesTaskActivityPrefix({ activitySnapshot, row, sou
   if (sourceSnapshot.calls.some((call, index) =>
     call.activityId !== terminalActivities[index]?.activityId ||
     call.sequence !== terminalActivities[index]?.sequence)) return false;
-  if (TERMINAL_TASK_STATUSES.has(row.status) && sourceSnapshot.calls.length !== terminalActivities.length) return false;
+  const stoppedByPersistedBreaker = sourceSnapshot.breaker.status === "triggered" &&
+    row.status === "blocked" && row.last_error_code === "agent_tool_loop_no_progress";
+  const externallyInterrupted = ["canceled", "timed_out", "lost"].includes(row.status);
+  // Interrupted legacy continuations may have a trailing activity after the stop.
+  // Retain that evidence; only the authenticated canonical prefix may stop the task.
+  if (TERMINAL_TASK_STATUSES.has(row.status) && !stoppedByPersistedBreaker && !externallyInterrupted &&
+    sourceSnapshot.calls.length !== terminalActivities.length) return false;
   if (sourceSnapshot.breaker.status !== "triggered") return true;
   if (!TERMINAL_TASK_STATUSES.has(row.status)) return true;
-  return row.status === "blocked" && row.last_error_code === "agent_tool_loop_no_progress";
+  return stoppedByPersistedBreaker || externallyInterrupted;
 }
 
 function rowToRuntimeEvidence(row, canonicalActivitySnapshot = null) {

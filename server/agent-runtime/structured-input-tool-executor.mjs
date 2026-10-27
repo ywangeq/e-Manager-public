@@ -70,7 +70,7 @@ function createStructuredInputParameterCardFromRequest(request) {
       path: "conversation://structured-input",
       risk: "read_only",
       scope: ["current_actor", "current_session"],
-      writebackBoundary: "只把本卡答案带回当前 Agent 会话；不授权任何外部写操作。",
+      writebackBoundary: "只把本卡答案带回当前任务；不授权任何外部写操作。",
     },
     suggestedArguments: request.initialValues,
     toolId: TOOL_ID,

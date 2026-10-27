@@ -8,6 +8,8 @@ import {
 } from "./managed-sandbox-execution-v1.mjs";
 
 import { normalizeArtifactRef } from "./artifact-ref-contract-v1.mjs";
+import { LOCAL_DELETE_TOOL_NAME } from "./local-sandbox-workspace-authorization.mjs";
+import { localWorkspaceDeleteCommand } from "./local-sandbox-workspace-delete.mjs";
 
 const TOOL_NAME = "managed_sandbox__execute";
 const MAX_COMMAND_LENGTH = 12_000;
@@ -18,6 +20,7 @@ const SHA256 = /^[a-f0-9]{64}$/;
 // it neither starts a Runner nor returns command/output data to the model.
 function createManagedSandboxExecToolExecutor({
   authorizeToolCall = null,
+  authorizeLocalWorkspaceCall = null,
   deviceSessionId = "",
   employee = {},
   prepareService = null,
@@ -33,7 +36,9 @@ function createManagedSandboxExecToolExecutor({
   async function execute(toolCall = {}, { signal = null } = {}) {
     if (!available) return blocked("sandbox_dispatch_context_unavailable", "当前任务没有可用的本地 Sandbox 执行上下文。");
     if (signal?.aborted) return blocked("agent_turn_canceled", "任务已取消，受管 Sandbox 未开始准备。");
-    const commandText = commandFor(toolCall);
+    const localDelete = toolCall.name === LOCAL_DELETE_TOOL_NAME;
+    const commandText = localDelete && typeof authorizeLocalWorkspaceCall === "function"
+      ? localWorkspaceDeleteCommand(toolCall.arguments) : commandFor(toolCall);
     if (!commandText) return blocked("tool_arguments_invalid", "受管 Sandbox 命令参数无效。");
     let authorization;
     try {
@@ -46,6 +51,14 @@ function createManagedSandboxExecToolExecutor({
     if (authorization?.status !== "allowed" || !sameSandboxAuthorization(authorization)) {
       return blocked("tool_invocation_blocked", "受管 Sandbox 调用未通过执行门禁。");
     }
+    if (localDelete) {
+      try { authorization = await authorizeLocalWorkspaceCall(toolCall); }
+      catch { return blocked("tool_invocation_blocked", "本机工作区调用未通过当前身份及授权校验。"); }
+      if (authorization?.status !== "allowed" || !sameSandboxAuthorization(authorization)) {
+        return { ...blocked("tool_invocation_blocked", "请审核本机任务工作区操作。"),
+          ...(authorization?.confirmationRequest ? { confirmationRequest: authorization.confirmationRequest } : {}) };
+      }
+    }
     let prepared;
     try {
       prepared = await prepareService.prepare({
@@ -57,6 +70,7 @@ function createManagedSandboxExecToolExecutor({
         // The grant contract excludes invocation UI guidance (reason/nextGate).
         toolAuthorization: Object.freeze({ status: authorization.status, toolContract: authorization.toolContract }),
         workspaceInputDigest: context.workspaceInputDigest,
+        ...(localDelete ? { authorizeSubmission: authorization.revalidateBeforeSubmit } : {}),
       }, { signal });
     } catch {
       return blocked("sandbox_dispatch_unavailable", "受管 Sandbox 当前无法准备执行。");
@@ -94,7 +108,8 @@ function createManagedSandboxExecToolExecutor({
       name: TOOL_NAME,
       toolId: MANAGED_SANDBOX_TOOL_ID,
       displayName: "运行受管 Sandbox 操作",
-    })] : [],
+    }), ...(typeof authorizeLocalWorkspaceCall === "function" ? [{ name: LOCAL_DELETE_TOOL_NAME,
+      toolId: MANAGED_SANDBOX_TOOL_ID, displayName: "删除本机任务工作区内容" }] : [])] : [],
     toolDefinitions: () => available ? [Object.freeze({
       type: "function",
       name: TOOL_NAME,
@@ -113,7 +128,12 @@ function createManagedSandboxExecToolExecutor({
         required: Object.freeze(["commandText"]),
         additionalProperties: false,
       }),
-    })] : [],
+    }), ...(typeof authorizeLocalWorkspaceCall === "function" ? [Object.freeze({
+      type: "function", name: LOCAL_DELETE_TOOL_NAME,
+      description: "删除当前电脑 Device Sandbox 任务工作区 work/ 或 output/ 下的指定内容，原始 input/ 始终只读。服务端按有效本地任务模式决定普通确认；不能删除电脑原目录或 Center 文件。范围、profile、设备授权及资源限制不变。",
+      strict: true, parameters: { type: "object", additionalProperties: false,
+        properties: { relativePath: { type: "string", minLength: 6, maxLength: 500 } }, required: ["relativePath"] },
+    })] : [])] : [],
   });
 }
 
@@ -236,7 +256,8 @@ function safePrepareReason(value) {
 function safeAgentResult(result = {}, taskId, employeeId) {
   return result?.ok === true && result.status === "completed"
     ? Object.freeze({ ok: true, status: "completed", toolId: MANAGED_SANDBOX_TOOL_ID, summary: "当前 Desktop 的受管 Sandbox 操作已完成。", artifacts: safeArtifacts(result.artifacts, taskId, employeeId) })
-    : Object.freeze({ ok: false, status: "blocked", toolId: MANAGED_SANDBOX_TOOL_ID, error: String(result?.error || "sandbox_dispatch_unavailable").slice(0, 120) });
+    : Object.freeze({ ok: false, status: "blocked", toolId: MANAGED_SANDBOX_TOOL_ID, error: String(result?.error || "sandbox_dispatch_unavailable").slice(0, 120),
+      ...(result.confirmationRequest ? { confirmationRequest: result.confirmationRequest } : {}) });
 }
 
 function safeArtifacts(value, taskId, employeeId) {

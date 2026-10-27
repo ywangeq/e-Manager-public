@@ -75,7 +75,15 @@ async function groupGoalDisplayEntry({ session, goal }) {
   const transcript = await runtimeSessionPersistence.sessionRepository.readTranscript(sessionId);
   return transcript.find(item => item.entryId === goal.objectiveRef.refId && item.type === "message" && item.message?.role === "user") || null;
 }
-  return Object.freeze({ persistGroupTextReference, findGroupPlannerTask, readers: Object.freeze({
+  async function readTextReference({session,goalId,reference}) {
+    if(reference?.kind!=="transcript_entry")return null;
+    const route=resolveCenterSessionRoute({channelId:"group_orchestrator",employeeId:"group-orchestrator",session,sessionKey:`group:${goalId}`});
+    const current=await runtimeSessionPersistence.sessionRepository.readCurrentSession(route);
+    if(!current || (await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(current.sessionId))?.routeDigest!==route.routeDigest)return null;
+    const entries=await runtimeSessionPersistence.sessionRepository.readTranscript(current.sessionId);
+    return entries.find(entry=>entry.entryId===reference.refId && entry.type==="message")?.message?.content || null;
+  }
+  return Object.freeze({ persistGroupTextReference, findGroupPlannerTask, readTextReference, readers: Object.freeze({
 resolveGoalCreatedAt: async context => (await groupGoalDisplayEntry(context))?.createdAt || null,
 savePlannerInput: async (input) => {
     await persistGroupTextReference({ session: input.session, goalId: input.planContext.goalId,
@@ -110,33 +118,28 @@ readObjectiveReference: async ({ session, goal }) => {
     return objective;
   },
 resolveStepObjectives: async ({ actor, session, run, plan }) => {
+    const storedPlan = runtimeTaskPersistence.repository.groups.readPlan(actor, run.planId, run.planRevision);
     const goal = runtimeTaskPersistence.repository.groups.readGoal(actor, run.goalId, run.goalRevision);
-    if (!goal || goal.goalId !== plan.goalId || goal.revision !== plan.goalRevision) return {};
-    const draft = goal.planningContext?.plannerRequestId
-      ? runtimeTaskPersistence.repository.groups.readDraft(actor, goal.planningContext.plannerRequestId, 0) : null;
-    if (!draft || draft.goalId !== plan.goalId || draft.goalRevision !== plan.goalRevision) return {};
-    const groupVersion = runtimeTaskPersistence.repository.groups.readGroupVersion(actor, draft.groupId, draft.groupVersion);
-    let plannerTask;
-    try { plannerTask = await findGroupPlannerTask({ actor, session, goal }); }
-    catch { return {}; }
-    if (!groupVersion || plannerTask?.status !== "completed" || !plannerTask.taskId) return {};
-    const plannerKey = runtimeSessionKey({ channelId: "management_console", employeeId: "task-planner-agent", session, conversationScope: `goal:${goal.goalId}` });
-    const plannerRoute = resolveCenterSessionRoute({ channelId: "management_console", employeeId: "task-planner-agent", session, sessionKey: plannerKey });
-    let plannerSession, entries;
+    if (!storedPlan || groupContentDigest(storedPlan) !== groupContentDigest(plan) ||
+        plan.planId !== run.planId || plan.revision !== run.planRevision ||
+        plan.groupId !== run.groupId || plan.groupVersion !== run.groupVersion ||
+        plan.goalId !== run.goalId || plan.goalRevision !== run.goalRevision ||
+        !goal || goal.goalId !== plan.goalId || goal.revision !== plan.goalRevision) return {};
     try {
-      plannerSession = await runtimeSessionPersistence.sessionRepository.readCurrentSession(plannerRoute);
-      if (!plannerSession || (await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(plannerSession.sessionId))?.routeDigest !== plannerRoute.routeDigest) return {};
-      entries = await runtimeSessionPersistence.sessionRepository.readTranscript(plannerSession.sessionId) || [];
+      const route = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${goal.goalId}` });
+      const transcriptSession = goal.transcriptSessionId
+        ? await runtimeSessionPersistence.sessionRepository.readSession(goal.transcriptSessionId)
+        : await runtimeSessionPersistence.sessionRepository.readCurrentSession(route);
+      if (!transcriptSession || (await runtimeSessionPersistence.sessionRepository.readVerifiedRoute(transcriptSession.sessionId))?.routeDigest !== route.routeDigest) return {};
+      const entries = await runtimeSessionPersistence.sessionRepository.readTranscript(transcriptSession.sessionId) || [];
+      return Object.fromEntries(plan.steps.flatMap(step => {
+        if (step.instructionRef?.kind !== "transcript_entry") return [];
+        const entry = entries.find(item => item.entryId === step.instructionRef.refId && item.type === "message" && item.message?.role === "user");
+        const text = typeof entry?.message?.content === "string"
+          ? entry.message.content.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 600) : "";
+        return text ? [[step.stepId, text]] : [];
+      }));
     } catch { return {}; }
-    const output = entries.find(entry => entry.type === "message" && entry.message?.role === "assistant" && entry.message.taskId === plannerTask.taskId);
-    const answer = output && projectGroupPlannerDisplay({ response: output.message.content, draft, groupVersion });
-    if (!answer) return {};
-    const counts = new Map();
-    for (const step of plan.steps) counts.set(step.employeeId, (counts.get(step.employeeId) || 0) + 1);
-    return Object.fromEntries(plan.steps.flatMap(step => {
-      const assignment = answer.recommendations.find(item => item.employeeId === step.employeeId)?.assignment;
-      return counts.get(step.employeeId) === 1 && assignment ? [[step.stepId, assignment]] : [];
-    }));
   },
 resolveGoalConversation: async ({ actor, session, goal, revisions }) => {
     const route = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${goal.goalId}` });

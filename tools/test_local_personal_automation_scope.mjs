@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {createLocalPersonalAutomationStore} from '../desktop-channel-mvp/electron/local-personal-automation-store.mjs';
+import {createLocalPersonalAutomationAdapterV2} from '../desktop-channel-mvp/electron/local-personal-automation-adapter-v2.mjs';
+import {normalizeLocalPersonalAutomationInputV2} from '../desktop-channel-mvp/shared/local-personal-automation-contract-v2.mjs';
+import {localScheduleConfigScope,matchesLocalScheduleConfigContext} from '../desktop-channel-mvp/shared/local-schedule-config-scope.mjs';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'schedule-scope-'));
+const now=Date.parse('2026-10-15T00:00:00.000Z'),context=()=>({center:'https://example.test',actorKey:'synthetic',actorVersion:1});
+const options={claim:{taskId:'source-config-conversation'},signal:new AbortController().signal};
+const storeOptions={databasePath:path.join(root,'local.sqlite'),context,now:()=>now,encryption:{isAvailable:async()=>true,encrypt:async v=>v,decrypt:async v=>v}};
+let store=createLocalPersonalAutomationStore(storeOptions);
+const adapter=createLocalPersonalAutomationAdapterV2({store,context,now:()=>now});
+const authority={callerEmployeeId:'employee-arbitrary',configScope:'delegate'};
+const create={action:'create',...authority,employeeId:'execution-other',executionInstruction:'Check yesterday experiment.',startAt:new Date(now+60000).toISOString(),expiresAt:new Date(now+86400000).toISOString(),intervalSeconds:3600,maxRuns:5,timezone:'Asia/Shanghai'};
+try{
+ assert.equal(localScheduleConfigScope({tags:['delegate'],prompt:'full access'}),'self');
+ assert.equal(localScheduleConfigScope({localScheduleConfigScope:'unknown'}),'self');
+ assert.equal(matchesLocalScheduleConfigContext(authority,{id:authority.callerEmployeeId,localScheduleConfigScope:'self'}),false);
+ for(const value of [{...create,authorization:{}},{...create,configScope:'all'},{action:'update',...authority,automationId:'x',expectedRevision:1}])assert.throws(()=>normalizeLocalPersonalAutomationInputV2(value));
+ assert.equal((await adapter.execute({...create,configScope:'self'},options)).ok,false);
+ const saved=await adapter.execute(create,options);assert.equal(saved.ok,true,JSON.stringify(saved));
+ const id=saved.data.automation.automationId;assert.equal((await store.get(id)).sourceTaskId,options.claim.taskId);
+ assert.equal((await adapter.execute({...create},options)).ok,true,'same task create idempotent');
+ assert.equal((await adapter.execute({action:'list',...authority,configScope:'self'},options)).data.automations.length,0);
+ for(const action of ['detail','pause','resume','disable','update'])assert.equal((await adapter.execute({action,...authority,configScope:'self',automationId:id,...(action==='detail'?{}:{expectedRevision:1}),...(action==='update'?{employeeId:authority.callerEmployeeId}:{})},options)).ok,false,'self may not acquire another owner rule via '+action);
+ let rule=await store.get(id);rule=await store.update(id,rule.revision,old=>({...old,runCount:2,runs:[{taskId:'old-completed',status:'completed'}],notifications:[{taskId:'old-completed'}]}));
+ const update={action:'update',...authority,automationId:id,expectedRevision:rule.revision,executionInstruction:'New bounded instruction',intervalSeconds:7200};
+ assert.equal((await adapter.execute(update,options)).ok,true);let changed=await store.get(id);
+ assert.equal(changed.employeeId,'execution-other');
+ assert.equal((await adapter.execute({...update,employeeId:'third-callable',expectedRevision:changed.revision},options)).code,'personal_automation_target_has_history');assert.equal(changed.executionInstruction,update.executionInstruction);assert.equal(changed.sourceTaskId,options.claim.taskId);assert.equal(changed.runCount,2);assert.deepEqual(changed.runs,rule.runs);assert.deepEqual(changed.notifications,rule.notifications);
+ assert.equal((await adapter.execute(update,options)).ok,false,'stale CAS');
+ changed=await store.update(id,changed.revision,old=>({...old,pendingSlot:{state:'unknown',requestId:'unknown'}}));
+ assert.equal((await adapter.execute({...update,expectedRevision:changed.revision},options)).ok,false,'unknown effect cannot be edited or replayed');
+ assert.equal((await store.get(id)).pendingSlot.state,'unknown');
+ const retained=await store.list();await store.close();store=createLocalPersonalAutomationStore(storeOptions);
+ assert.deepEqual(await store.list(),retained,'existing store/reader reopens v2-created and updated rows without migration');
+ console.log('Local schedule v2 scope, default deny, old/new target checks, CAS, history preservation and unknown fence passed.');
+}finally{await store.close();fs.rmSync(root,{recursive:true,force:true});}

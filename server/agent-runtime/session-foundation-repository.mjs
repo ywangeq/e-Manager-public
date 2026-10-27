@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { SESSION_ROUTE_CONTRACT, SESSION_ROUTE_ID_MAX_LENGTH } from "./session-route.mjs";
 import { SESSION_FOUNDATION_STORE_CONTRACT } from "./session-foundation-store.mjs";
+import { normalizeTaskAuthorization } from "./task-authorization-contract.mjs";
 
 const SESSION_ROW_CONTRACT = "session-row.v1";
 const TRANSCRIPT_ENTRY_CONTRACT = "transcript-entry.v1";
@@ -100,6 +101,21 @@ function createSessionFoundationRepository({
       };
       return changed({ entry: nextEntry, session: state.sessionRows[session.sessionId] });
     }, { commitGuard: authorizeCommit }));
+  }
+
+  // Configuration lives in the existing encrypted session row and CAS boundary.
+  // It neither appends a user message nor creates/starts a Runtime task.
+  async function updateTaskAuthorization({ at = now(), route, sessionId, update } = {}) {
+    const safeRoute = requireSessionRoute(route, verifyRoute);
+    if (typeof update !== "function") throw repositoryError("task_authorization_update_invalid");
+    return serializeMutation(safeRoute.routeDigest, () => mutateRouteState(safeRoute.routeDigest, (state) => {
+      const session = currentActiveRow(state);
+      if (!session || session.sessionId !== sessionId) throw repositoryError("session_route_mismatch");
+      const taskAuthorization = normalizeTaskAuthorization(update(normalizeTaskAuthorization(session.taskAuthorization)));
+      state.sessionRows[sessionId] = { ...session, taskAuthorization,
+        updatedAt: laterTimestamp(session.updatedAt, timestamp(at)), revision: session.revision + 1 };
+      return changed(state.sessionRows[sessionId]);
+    }));
   }
 
   async function resetSession({ at = now(), expectedRevision, reason, route } = {}) {
@@ -307,6 +323,7 @@ function createSessionFoundationRepository({
   }
 
   return {
+    updateTaskAuthorization,
     appendTranscriptEntry,
     archiveSession,
     deleteSession,
@@ -400,9 +417,11 @@ function normalizeMessage(value = {}) {
   }
   if (value.outputFormat != null && role !== "user") throw repositoryError("transcript_message_output_format_invalid");
   if (value.executionBudget != null && role !== "user") throw repositoryError("transcript_message_execution_budget_invalid");
+  const localScheduleContext=value.localScheduleContext;
+  if(localScheduleContext!=null && (role!=="user" || Object.keys(localScheduleContext).sort().join(",")!=="sourceTaskId,token" || typeof localScheduleContext.sourceTaskId!=="string" || !TASK_ID_PATTERN.test(localScheduleContext.sourceTaskId) || typeof localScheduleContext.token!=="string" || localScheduleContext.token.length>8192))throw repositoryError("transcript_local_schedule_context_invalid");
   const executionBudget = normalizeAgentExecutionBudget(value.executionBudget);
   const outputFormat = value.outputFormat == null ? null : normalizedOutputFormat(value.outputFormat);
-  return { role, content, ...(taskId ? { taskId } : {}), ...(outputFormat ? { outputFormat } : {}), ...(executionBudget ? { executionBudget } : {}) };
+  return { role, content, ...(localScheduleContext ? {localScheduleContext:structuredClone(localScheduleContext)} : {}), ...(taskId ? { taskId } : {}), ...(outputFormat ? { outputFormat } : {}), ...(executionBudget ? { executionBudget } : {}) };
 }
 
 function normalizeTranscriptPayload(entry = {}) {
@@ -457,6 +476,7 @@ function currentActiveRow(state) {
 }
 
 function validateSessionRow(row) {
+  if (row?.taskAuthorization != null) normalizeTaskAuthorization(row.taskAuthorization);
   if (row?.contractVersion !== SESSION_ROW_CONTRACT || !/^[a-f0-9]{64}$/.test(row.routeDigest || "") ||
     row.routeRef !== `session-route://${row.routeDigest}` || !/^[a-f0-9]{64}$/.test(row.routeIntegrityMac || "")) {
     throw repositoryError("session_row_invalid");

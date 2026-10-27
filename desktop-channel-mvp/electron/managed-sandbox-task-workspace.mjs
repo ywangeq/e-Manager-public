@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, realpath, rm, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { uniqueWorkspaceFileName } from "./desktop-sandbox-workspace-input.mjs";
 
@@ -25,7 +25,9 @@ function createDesktopManagedSandboxTaskWorkspace({ userDataPath = "" } = {}) {
 
   async function ensureTaskWorkspace({ taskId = "" } = {}) {
     const workspace = await privateWorkspaceForTask(taskId);
-    return safeWorkspaceSummary(workspace, []);
+    const summary = safeWorkspaceSummary(workspace, []);
+    await saveInputSummary(workspace, summary);
+    return summary;
   }
 
   async function materializeAuthorizedInputs({ taskId = "", files = [] } = {}) {
@@ -44,7 +46,32 @@ function createDesktopManagedSandboxTaskWorkspace({ userDataPath = "" } = {}) {
       await Promise.all(copied.map((item) => rm(path.join(workspace.inputRoot, item.fileName), { force: true }).catch(() => {})));
       throw error;
     }
-    return safeWorkspaceSummary(workspace, copied);
+    const summary = safeWorkspaceSummary(workspace, copied);
+    await saveInputSummary(workspace, summary);
+    return summary;
+  }
+
+  async function saveInputSummary(workspace, summary) {
+    try { await writeFile(path.join(workspace.taskRoot, ".workspace-input-summary.json"), JSON.stringify(summary), { flag: "wx", mode: 0o600 }); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+  }
+
+  // This is private local metadata, not an authorization source. A continuation
+  // also requires the exact Center-approved task reference and input digest.
+  async function readTaskWorkspaceSummary({ taskId = "" } = {}) {
+    const safeTaskId = normalizeTaskId(taskId);
+    const root = path.join(baseRoot, taskDirectoryName(safeTaskId));
+    const metadata = await lstat(path.join(root, ".workspace-input-summary.json"));
+    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 64 * 1024) throw workspaceError("input_summary_invalid");
+    const summary = JSON.parse(await readFile(path.join(root, ".workspace-input-summary.json"), "utf8"));
+    if (summary.taskId !== safeTaskId || summary.contractVersion !== TASK_WORKSPACE_CONTRACT_VERSION || !Array.isArray(summary.inputs) || summary.inputs.length > MAX_INPUT_FILES) throw workspaceError("input_summary_invalid");
+    for (const item of summary.inputs) {
+      if (!SAFE_FILE_NAME_PATTERN.test(item.fileName || "")) throw workspaceError("input_summary_invalid");
+      const file = path.join(root, "input", item.fileName), info = await lstat(file);
+      if (!info.isFile() || info.isSymbolicLink() || info.size !== item.sizeBytes ||
+        `sha256:${crypto.createHash("sha256").update(await readFile(file)).digest("hex")}` !== item.contentDigest) throw workspaceError("input_summary_invalid");
+    }
+    return summary;
   }
 
   // Internal Electron-main-only resolver. It intentionally returns a path for
@@ -73,7 +100,7 @@ function createDesktopManagedSandboxTaskWorkspace({ userDataPath = "" } = {}) {
     };
   }
 
-  return Object.freeze({ ensureTaskWorkspace, materializeAuthorizedInputs, resolveTrustedTaskWorkspaceRoot });
+  return Object.freeze({ ensureTaskWorkspace, materializeAuthorizedInputs, resolveTrustedTaskWorkspaceRoot, readTaskWorkspaceSummary });
 }
 
 async function ensurePrivateDirectory(directoryPath, expectedParent) {

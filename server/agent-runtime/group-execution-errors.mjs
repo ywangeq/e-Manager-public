@@ -7,6 +7,7 @@ export const GROUP_EXECUTION_CONTEXT_CODES = Object.freeze([
 ]);
 
 const SAFE_CODES = new Set([
+  "group_question_pending", "group_question_expired", "group_consultation_failed",
   "group_delivery_unavailable", "group_delivery_changed", "group_acceptance_conflict", "group_acceptance_denied",
   "agent_run_token_budget_reached",
   "agent_turn_canceled", "group_execution_input_unavailable", "group_execution_input_invalid",

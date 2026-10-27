@@ -240,6 +240,8 @@ async function createEmployeeToolExecutor({
     },
     execute: (call, options) => executeOwned(call, options, false),
     recoverRecordedResult: (call, options) => executeOwned(call, options, true),
+    supportsExecutionWait: (name) => currentDefinitionOwners().get(name)?.executor.supportsExecutionWait?.(name) === true,
+    canRecoverPreparedCall: call => currentDefinitionOwners().get(call.name)?.executor.canRecoverPreparedCall?.(call) === true,
     safeToolCatalog() {
       const available = new Set(this.toolDefinitions().map((definition) => definition.name));
       return executors.flatMap((executor) => executor.safeToolCatalog?.() || [])

@@ -1,6 +1,8 @@
 import OpsModelRequestAnalyticsPanel from "./OpsModelRequestAnalyticsPanel";
 import { smoothTrendPath } from "../lib/smoothTrend.js";
 import OpsTaskAnalyticsPanel from "./OpsTaskAnalyticsPanel";
+import OpsRuntimeScoreExplanation from "./OpsRuntimeScoreExplanation";
+import { aggregateRuntimeSummaries, runtimeObservationEmployees, runtimeTaskHealth } from "../lib/opsRuntimeHealth.js";
 import {
   Activity,
   AlertTriangle,
@@ -79,13 +81,12 @@ function metricTone(value) {
 }
 
 function taskSuccessRate(tasks = {}) {
-  if (!tasks.total) return null;
-  return tasks.succeeded / tasks.total;
+  const health = runtimeTaskHealth(tasks);
+  return health.evaluated ? 1 - health.failureRate : null;
 }
 
 function taskIssueRate(tasks = {}) {
-  if (!tasks.total) return null;
-  return ((tasks.failed || 0) + (tasks.blocked || 0)) / tasks.total;
+  return runtimeTaskHealth(tasks).failureRate;
 }
 
 function taskIssueCount(tasks = {}) {
@@ -110,16 +111,16 @@ function qualityEventsForEmployee(employee = {}, qualityEvents = []) {
 }
 
 function emptyTaskSummary() {
-  return { total: 0, succeeded: 0, failed: 0, blocked: 0, active: 0, inReview: 0 };
+  return { total: 0, succeeded: 0, failed: 0, blocked: 0, canceled: 0, active: 0, inReview: 0 };
 }
 
 function taskSummaryForEmployee(employee = {}, runtimeSummary = null) {
-  const runtime = runtimeSummary || { taskCount: 0, completedCount: 0, failedCount: 0, blockedCount: 0, activeCount: 0, latestTaskAt: "" };
+  const runtime = runtimeSummary || { taskCount: 0, completedCount: 0, failedCount: 0, blockedCount: 0, canceledCount: 0, activeCount: 0, latestTaskAt: "" };
   return {
     employeeId: employee.id,
     observationWindow: "近 7 日",
     calls: runtime.taskCount,
-    tasks: { total: runtime.taskCount, succeeded: runtime.completedCount, failed: runtime.failedCount, blocked: runtime.blockedCount, active: runtime.activeCount, inReview: 0 },
+    tasks: { total: runtime.taskCount, succeeded: runtime.completedCount, failed: runtime.failedCount, blocked: runtime.blockedCount, canceled: runtime.canceledCount, active: runtime.activeCount, inReview: 0 },
     latencyP95Sec: null,
     lastRunAt: runtime.latestTaskAt || "",
     source: "canonical_execution_task",
@@ -232,19 +233,9 @@ function healthForRow(summary, policy, relatedQualityEvents) {
 }
 
 function buildObservationRows({ employees = digitalEmployees, invocationPolicies = [], qualityEvents = [], runtimeSummaries = [] } = {}) {
-  const runtimeEmployees = employees || digitalEmployees;
+  const runtimeEmployees = runtimeObservationEmployees(employees || digitalEmployees, runtimeSummaries);
   const employeeById = new Map(runtimeEmployees.map((employee) => [employee.id, employee]));
-  const runtimeSummaryByEmployee = new Map();
-  runtimeSummaries.forEach((summary) => {
-    const current = runtimeSummaryByEmployee.get(summary.employeeId) || { employeeId: summary.employeeId, taskCount: 0, completedCount: 0, failedCount: 0, blockedCount: 0, activeCount: 0, latestTaskAt: "" };
-    current.taskCount += summary.taskCount || 0;
-    current.completedCount += summary.completedCount || 0;
-    current.failedCount += summary.failedCount || 0;
-    current.blockedCount += summary.blockedCount || 0;
-    current.activeCount += summary.activeCount || 0;
-    if (!current.latestTaskAt || summary.latestTaskAt > current.latestTaskAt) current.latestTaskAt = summary.latestTaskAt;
-    runtimeSummaryByEmployee.set(summary.employeeId, current);
-  });
+  const runtimeSummaryByEmployee = aggregateRuntimeSummaries(runtimeSummaries);
   const policiesByEmployee = policyByEmployeeId(invocationPolicies);
 
   return [...employeeById.values()]
@@ -285,16 +276,18 @@ function buildObservationMetrics(rows) {
       current.succeeded += tasks.succeeded || 0;
       current.failed += tasks.failed || 0;
       current.blocked += tasks.blocked || 0;
+      current.canceled += tasks.canceled || 0;
+      current.active += tasks.active || 0;
       if ((row.summary.calls || 0) > 0) current.activeEmployees += 1;
       if (row.healthKey === "intervene") current.intervention += 1;
       if (row.healthKey === "watch") current.watch += 1;
       return current;
     },
-    { calls: 0, tasks: 0, succeeded: 0, failed: 0, blocked: 0, activeEmployees: 0, intervention: 0, watch: 0 },
+    { calls: 0, tasks: 0, succeeded: 0, failed: 0, blocked: 0, canceled: 0, active: 0, activeEmployees: 0, intervention: 0, watch: 0 },
   );
   return {
     ...totals,
-    successRate: totals.tasks ? totals.succeeded / totals.tasks : null,
+    successRate: taskSuccessRate(totals),
     issueCount: totals.failed + totals.blocked,
   };
 }
@@ -310,10 +303,8 @@ function diagnosisEvidencePresentation(incident = {}) {
 }
 
 function runtimeHealthForRow(summary = {}) {
-  const tasks = summary.tasks || {};
-  if ((tasks.failed || 0) > 0) return "intervene";
-  if ((tasks.blocked || 0) > 0 || (tasks.active || 0) > 0) return "watch";
-  return "stable";
+  const health = runtimeTaskHealth(summary.tasks);
+  return health.riskLevel === "danger" ? "intervene" : health.riskLevel === "stable" ? "stable" : "watch";
 }
 
 function runtimeNextAction(summary = {}) {
@@ -329,11 +320,15 @@ function TaskOutcomeBar({ tasks = {} }) {
   const succeededWidth = ((tasks.succeeded || 0) / total) * 100;
   const failedWidth = ((tasks.failed || 0) / total) * 100;
   const blockedWidth = ((tasks.blocked || 0) / total) * 100;
+  const canceledWidth = ((tasks.canceled || 0) / total) * 100;
+  const activeWidth = ((tasks.active || 0) / total) * 100;
   return (
-    <div className="ops-task-bar" aria-label={`${tasks.succeeded || 0} 成功，${tasks.failed || 0} 失败，${tasks.blocked || 0} 阻断`}>
+    <div className="ops-task-bar" aria-label={`${tasks.succeeded || 0} 成功，${tasks.failed || 0} 失败，${tasks.blocked || 0} 阻断，${tasks.canceled || 0} 已取消，${tasks.active || 0} 处理中`}>
       <span className="is-success" style={{ width: `${succeededWidth}%` }} />
       <span className="is-failed" style={{ width: `${failedWidth}%` }} />
       <span className="is-blocked" style={{ width: `${blockedWidth}%` }} />
+      <span className="is-canceled" style={{ width: `${canceledWidth}%` }} />
+      <span className="is-active" style={{ width: `${activeWidth}%` }} />
     </div>
   );
 }
@@ -505,7 +500,7 @@ function OpsHealthDial({ score, label, riskLevel }) {
   return (
     <div className={`ops-health-dial is-${riskLevel}`} style={{ "--score-deg": `${clampedScore * 3.6}deg` }}>
       <div>
-        <strong>{clampedScore}</strong>
+        <strong>{Number.isFinite(score) ? clampedScore : "—"}</strong>
         <span>{label}</span>
       </div>
     </div>
@@ -526,18 +521,7 @@ function sumPolicySignals(policyRows = []) {
 }
 
 function buildRuntimeHealth({ status, observationMetrics }) {
-  const issueRate = observationMetrics.tasks ? observationMetrics.issueCount / observationMetrics.tasks : 0;
-  const loadingPenalty = status === "loading" ? 6 : 0;
-  const errorPenalty = status === "error" ? 28 : 0;
-  const score = Math.max(
-    0,
-    Math.min(100, 100 - Math.round(issueRate * 55 + observationMetrics.intervention * 8 + loadingPenalty + errorPenalty)),
-  );
-  if (status === "error") return { score, label: "接口异常", riskLevel: "danger" };
-  if (!observationMetrics.tasks) return { score, label: "暂无任务", riskLevel: "watch" };
-  if (score >= 90) return { score, label: "稳定", riskLevel: "stable" };
-  if (score >= 75) return { score, label: "观察", riskLevel: "watch" };
-  return { score, label: "需介入", riskLevel: "danger" };
+  return runtimeTaskHealth(observationMetrics, status);
 }
 
 function collectionStatusLabel(status, summary) {
@@ -703,20 +687,28 @@ function RuntimeOverview({
           <div className="ops-runtime-command-body">
             <div className="ops-runtime-health">
               <OpsHealthDial score={health.score} label={health.label} riskLevel={health.riskLevel} />
-              <small>只计算任务终态与任务聚合读取状态</small>
+              <small>按成功与执行失败终态评分</small>
             </div>
             <dl className="ops-runtime-metrics">
               <div>
                 <dt>任务</dt>
-                <dd>{runtimeMetrics.tasks}</dd>
+                <dd>{health.ready ? runtimeMetrics.tasks : "—"}</dd>
               </div>
               <div>
-                <dt>失败 / 阻断</dt>
-                <dd>{runtimeMetrics.failed} / {runtimeMetrics.blocked}</dd>
+                <dt>成功 / 执行失败</dt>
+                <dd>{health.ready ? `${runtimeMetrics.succeeded} / ${runtimeMetrics.failed}` : "—"}</dd>
+              </div>
+              <div>
+                <dt>治理阻断</dt>
+                <dd>{health.ready ? runtimeMetrics.blocked : "—"}</dd>
+              </div>
+              <div>
+                <dt>已取消</dt>
+                <dd>{health.ready ? runtimeMetrics.canceled : "—"}</dd>
               </div>
               <div>
                 <dt>处理中</dt>
-                <dd>{runtimeMetrics.tasks - runtimeMetrics.succeeded - runtimeMetrics.failed - runtimeMetrics.blocked}</dd>
+                <dd>{health.ready ? runtimeMetrics.active : "—"}</dd>
               </div>
               <div>
                 <dt>候选 / 档案</dt>
@@ -729,8 +721,9 @@ function RuntimeOverview({
               <small>{summary?.metrics?.events7d ?? 0} 条事件 · {summary?.metrics?.activeUsers7d ?? 0} 位活跃用户</small>
             </div>
           </div>
+          <OpsRuntimeScoreExplanation health={health} windowDays={runtimeCoverage?.windowDays || 7} />
           <p className="ops-boundary-note">
-            口径：{runtimeCoverage?.taskAuthority || "canonical_execution_task"} · 近 {runtimeCoverage?.windowDays || 7} 日 · 更新 {runtimeCoverage?.sourceAsOf ? formatTime(runtimeCoverage.sourceAsOf) : "读取中"}。
+            口径：{runtimeCoverage?.taskAuthority || "canonical_execution_task"} · 近 {runtimeCoverage?.windowDays || 7} 日 · 更新 {runtimeCoverage?.sourceAsOf ? formatTime(runtimeCoverage.sourceAsOf) : runtimeTaskState.status === "error" ? "读取失败" : "读取中"}。
           </p>
       </section>
 
@@ -1038,20 +1031,25 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
     .filter((row) => row.summary.source === "canonical_execution_task" && row.summary.calls > 0)
     .map((row) => {
       const healthKey = runtimeHealthForRow(row.summary);
+      const runtimeHealth = runtimeTaskHealth(row.summary.tasks);
       const meta = trendMeta[healthKey] || trendMeta.stable;
       return {
         ...row,
         healthKey,
         healthLabel: meta.label,
         healthTone: meta.tone,
+        healthRank: meta.rank,
+        runtimeHealth,
         issueRate: taskIssueRate(row.summary.tasks),
         summary: { ...row.summary, nextAction: runtimeNextAction(row.summary) },
       };
-    }), [observationRows]);
+    }).sort((left, right) => left.healthRank - right.healthRank || (right.issueRate || 0) - (left.issueRate || 0)), [observationRows]);
   const runtimeObservationMetrics = useMemo(() => buildObservationMetrics(runtimeObservationRows), [runtimeObservationRows]);
   const runtimeAttentionRows = runtimeObservationRows.filter((row) => row.healthKey !== "stable").slice(0, 4);
   const policyRows = observationRows.filter((row) => row.policy).slice(0, 4);
-  const employeeObservationSummary = `${runtimeObservationRows.length} 个员工 · ${runtimeObservationMetrics.tasks} 个任务 · ${runtimeObservationMetrics.issueCount} 失败/阻断`;
+  const employeeObservationSummary = runtimeTaskState.status === "ready"
+    ? `${runtimeObservationRows.length} 个员工 · ${runtimeObservationMetrics.tasks} 个任务 · ${runtimeObservationMetrics.failed} 失败 / ${runtimeObservationMetrics.blocked} 阻断 / ${runtimeObservationMetrics.canceled} 取消`
+    : runtimeTaskState.status === "error" ? "任务读取失败，评分不可用" : "任务读取中";
   const incidents = Array.isArray(incidentState.data?.incidents) ? incidentState.data.incidents : [];
   const opsSheets = [
     {
@@ -1195,8 +1193,8 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
                     <th>Owner</th>
                     <th>任务数</th>
                     <th>任务结果</th>
-                    <th>失败率</th>
-                    <th>健康</th>
+                    <th>员工评分 / 执行失败率</th>
+                    <th>运行状态</th>
                     <th>最近运行</th>
                     <th>管理员动作</th>
                   </tr>
@@ -1220,13 +1218,13 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
                       <td>
                         <TaskOutcomeBar tasks={row.summary.tasks} />
                         <small className="ops-task-text">
-                          {row.summary.tasks.succeeded} 成功 / {row.summary.tasks.failed} 失败 / {row.summary.tasks.blocked} 阻断 / {row.summary.tasks.active} 进行中
+                          {row.summary.tasks.succeeded} 成功 / {row.summary.tasks.failed} 失败 / {row.summary.tasks.blocked} 阻断 / {row.summary.tasks.canceled} 已取消 / {row.summary.tasks.active} 进行中
                         </small>
                       </td>
                       <td>
                         <div className="ops-table-number">
-                          <strong>{formatPercent(row.issueRate)}</strong>
-                          <small>canonical Runtime 任务结果</small>
+                          <strong>{row.runtimeHealth.score === null ? "—" : `${row.runtimeHealth.score} 分`}</strong>
+                          <small>{row.issueRate === null ? "暂无可评分终态" : `失败 ${row.runtimeHealth.failed} / ${row.runtimeHealth.evaluated}，失败率 ${row.runtimeHealth.deduction}%，扣 ${row.runtimeHealth.deduction} 分`}</small>
                         </div>
                       </td>
                       <td>
@@ -1240,7 +1238,7 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
                     </tr>
                   ))}
                   {!runtimeObservationRows.length ? (
-                    <tr><td colSpan="8"><p className="business-system-empty">近 7 日尚无可展示的 canonical Runtime 任务；不会用目录或治理样例补数。</p></td></tr>
+                    <tr><td colSpan="8"><p className="business-system-empty">{runtimeTaskState.status === "ready" ? "近 7 日尚无可展示的 canonical Runtime 任务；不会用目录或治理样例补数。" : runtimeTaskState.status === "error" ? "真实任务读取失败，暂不可计算员工评分。" : "正在读取真实任务…"}</p></td></tr>
                   ) : null}
                 </tbody>
               </table>

@@ -31,15 +31,6 @@ export function projectFortressAccountStatus(member = {}) {
   return projection("active", "member_resolved", false);
 }
 
-export function activeDemoAccountProjection() {
-  return {
-    accountStatus: "active",
-    identitySource: "demo-directory",
-    sourceField: "demo_account",
-    explicitStatusEvidence: true,
-  };
-}
-
 function projection(accountStatus, sourceField, explicitStatusEvidence) {
   return {
     accountStatus,
@@ -64,4 +55,13 @@ function explicitBoolean(value) {
 function normalizedStatus(value) {
   if (typeof value !== "string" && typeof value !== "number") return "";
   return String(value).replace(/\s+/g, "").trim().toLowerCase();
+}
+
+export function activeDemoAccountProjection() {
+  return {
+    accountStatus: "active",
+    identitySource: "demo-directory",
+    sourceField: "demo_account",
+    explicitStatusEvidence: true,
+  };
 }

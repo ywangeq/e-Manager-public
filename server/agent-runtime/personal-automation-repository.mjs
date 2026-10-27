@@ -124,6 +124,19 @@ export function createPersonalAutomationRepository({ database, submitTaskInTrans
       return get(scope, id);
     });
   }
+  function transferToDevice(scope,id,expectedRevision,now,receivingDeviceDigest,expectedSnapshotDigest) {
+    automationInteger(expectedRevision,1,Number.MAX_SAFE_INTEGER);automationTimestamp(now);
+    return transaction(()=>{const row=get(scope,id);if(!row)throw automationError("personal_automation_not_found");
+      if(row.reasonCode==="migrated_to_device" && row.revision===expectedRevision+1 && row.localMigrationDigest===receivingDeviceDigest && row.localMigrationSnapshotDigest===expectedSnapshotDigest)return row;
+      if(row.revision!==expectedRevision)throw automationError("personal_automation_revision_conflict");
+      if(isBusy(row))throw automationError("personal_automation_busy");
+      if(automationDigest([row,detail(scope,id).runs])!==expectedSnapshotDigest)throw automationError("personal_automation_revision_conflict");
+      const original=JSON.parse(database.prepare("SELECT definition_json FROM personal_automations WHERE automation_id=?").get(id).definition_json);
+      database.prepare("UPDATE personal_automations SET definition_json=? WHERE automation_id=?").run(JSON.stringify({...original,localMigrationDigest:receivingDeviceDigest,localMigrationSnapshotDigest:expectedSnapshotDigest}),id);
+      database.prepare("UPDATE personal_automations SET state='disabled',revision=revision+1,reason_code='migrated_to_device' WHERE automation_id=? AND revision=?").run(id,expectedRevision);
+      return get(scope,id);
+    });
+  }
   function candidates(limit = 100) {
     if (!enabled) return [];
     return database.prepare("SELECT * FROM personal_automations WHERE state='active' ORDER BY cursor_after,automation_id LIMIT ?").all(automationInteger(limit,1,500)).map(decode);
@@ -229,6 +242,14 @@ export function createPersonalAutomationRepository({ database, submitTaskInTrans
       .map(row => ({ scheduledFor: row.scheduled_for, taskId: row.task_id, status: readTask(row.task_id, definition.tenantScope)?.status || "lost" }));
     return { definition, runs };
   }
+  // One-time local ownership migration. Do not use the bounded UI projections
+  // as the preservation source, or omit already-read/manual run references.
+  function exportLocalRecord(scope,id) {
+    const definition=get(scope,id);if(!definition)throw automationError("personal_automation_not_found");
+    const runs=database.prepare("SELECT scheduled_for,task_id FROM personal_automation_runs WHERE automation_id=? ORDER BY scheduled_for DESC").all(id).map(row=>({scheduledFor:row.scheduled_for,taskId:row.task_id,status:readTask(row.task_id,definition.tenantScope)?.status||"lost"}));
+    const notifications=database.prepare("SELECT task_id AS taskId,status,created_at AS createdAt,read_at AS readAt FROM personal_automation_notifications WHERE automation_id=? ORDER BY created_at,task_id").all(id).map(value=>({...value,automationId:id}));
+    return {definition,runs,notifications};
+  }
   function notifications(scope) {
     return database.prepare(`SELECT n.automation_id AS automationId,n.task_id AS taskId,n.status,n.created_at AS createdAt,n.read_at AS readAt
       FROM personal_automation_notifications n JOIN personal_automations a ON a.automation_id=n.automation_id
@@ -242,5 +263,5 @@ export function createPersonalAutomationRepository({ database, submitTaskInTrans
     const row = database.prepare("SELECT a.* FROM personal_automations a JOIN personal_automation_runs r ON r.automation_id=a.automation_id WHERE r.tenant_scope=? AND r.task_id=?").get(task.tenantScope, task.taskId);
     return decode(row);
   }
-  return Object.freeze({enabled,create,get,list,migrateAuthorization,reauthorize,change,candidates,advance,hold,reconcile,detail,notifications,markRead,forTask,submitManual,manualDelivery,isBusy});
+  return Object.freeze({enabled,create,get,list,exportLocalRecord,transferToDevice,migrateAuthorization,reauthorize,change,candidates,advance,hold,reconcile,detail,notifications,markRead,forTask,submitManual,manualDelivery,isBusy});
 }

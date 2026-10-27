@@ -1,0 +1,35 @@
+.task-authorization-settings { position: relative; flex: 0 0 auto; font-size: 12px; color: var(--muted, #59645f); }
+.task-authorization-trigger { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 4px 8px; border: 0; border-radius: 16px; color: inherit; background: var(--control-bg, #f2f4f3); font: inherit; cursor: pointer; }
+.task-authorization-trigger:hover { background: var(--row-bg, #e9eeeb); }
+.task-authorization-trigger.is-full, .task-authorization-menu button.is-full { color: var(--authorization-accent, #b44925); }
+.task-authorization-trigger:disabled { opacity: .6; cursor: default; }
+.task-authorization-menu { position: fixed; inset: auto; margin: 0; max-height: calc(100vh - 32px); overflow: auto; z-index: 30; width: min(296px, calc(100vw - 40px)); padding: 5px; border: 1px solid var(--border, #e0e5e2); border-radius: 14px; color: var(--text, #27352f); background: var(--panel, #fff); box-shadow: 0 6px 24px #20342b1a; }
+.task-authorization-menu-title { padding: 5px 9px 6px; color: var(--muted, #66716b); font-size: 11px; }
+.task-authorization-menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; border: 0; border-radius: 9px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.task-authorization-menu button:hover, .task-authorization-menu button[aria-checked="true"] { background: var(--control-bg, #f2f4f3); }
+.task-authorization-menu button > span { flex: 1; min-width: 0; }
+.task-authorization-menu strong, .task-authorization-menu small { display: block; line-height: 1.4; }
+.task-authorization-menu strong { font-size: 12px; font-weight: 500; }
+.task-authorization-menu small { color: var(--muted, #66716b); font-size: 11px; }
+.task-authorization-menu button:disabled { opacity: .55; cursor: default; background: transparent; }
+.task-authorization-error { position: absolute; bottom: calc(100% + 8px); left: 0; width: 250px; padding: 8px 10px; border-radius: 8px; color: var(--error, #9c2828); background: var(--panel, #fff); box-shadow: 0 3px 14px #20342b1a; font-size: 12px; }
+.task-authorization-dialog { box-sizing: border-box; color: var(--text, #27352f); background: var(--panel, #fff); border: 1px solid var(--border, #e0e5e2); border-radius: 18px; padding: 24px; width: min(384px, calc(100vw - 32px)); box-shadow: 0 16px 64px #18352b24; }
+.task-authorization-dialog::backdrop { background: #182d2540; backdrop-filter: blur(3px); }
+.task-authorization-dialog-icon { color: var(--authorization-accent, #b44925); margin-bottom: 12px; }
+.task-authorization-dialog h3 { margin: 0 0 10px; font-size: 17px; font-weight: 600; }
+.task-authorization-dialog p { margin: 0; color: var(--muted, #59645f); line-height: 1.65; font-size: 13px; }
+.task-authorization-dialog footer { display: flex; gap: 8px; justify-content: flex-end; margin-top: 24px; }
+.task-authorization-dialog button { background: var(--control-bg, #f2f4f3); color: inherit; border: 1px solid var(--border, #e0e5e2); border-radius: 9px; padding: 8px 12px; font: inherit; font-size: 12px; cursor: pointer; }
+.task-authorization-dialog .task-authorization-confirm { background: var(--text, #27352f); border-color: transparent; color: var(--panel, #fff); }
+.task-authorization-trigger:focus-visible, .task-authorization-menu button:focus-visible, .task-authorization-dialog button:focus-visible { outline: 2px solid var(--focus, #386ac7); outline-offset: 2px; }
+.task-authorization-dialog button:disabled { cursor: wait; opacity: .6; }
+
+.task-authorization-trigger[data-unbound] { opacity: 1; }
+.composer.has-authorization > textarea { grid-column: 1 / -1; grid-row: 1; }
+.composer.has-authorization > .composer-action { grid-column: 1; grid-row: 2; }
+.composer.has-authorization > .task-authorization-settings { grid-column: 2; grid-row: 2; justify-self: start; align-self: center; }
+.composer.has-authorization > .send-button { grid-column: 3; grid-row: 2; }
+.composer.has-authorization { align-items: center; padding: 10px; gap: 6px; }
+.group-prototype-shell .workbench-composer.has-assignment > .task-authorization-settings { grid-column: 3; grid-row: 2; justify-self: start; align-self: center; min-width: 0; }
+.group-prototype-shell .composer.workbench-composer.has-assignment > .composer-action { grid-column: 2; }
+.group-prototype-shell .composer.workbench-composer.has-assignment > .send-button { grid-column: 4; }

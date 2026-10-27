@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSqliteExecutionTaskRepository } from '../server/agent-runtime/sqlite-runtime-task-repository.mjs';
 const previous = process.argv[2];
-if (!previous) throw new Error('Provide an extracted public v1.1 source directory; only temporary synthetic data is written.');
+if (!previous) throw new Error('Provide an extracted previous public source directory; only temporary synthetic data is written.');
 const older = await import(pathToFileURL(path.resolve(previous,'server/agent-runtime/sqlite-runtime-task-repository.mjs')));
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'e-manager-upgrade-'));
 const databasePath=path.join(dir,'execution-tasks.sqlite');
@@ -24,5 +24,5 @@ try {
   assert.equal(repository.list({tenantScope:'demo-local'}).length,1);assert.deepEqual(repository.list({tenantScope:'other-demo-tenant'}),[]);
   repository.close();repository=null;
  }
- console.log('Public v1.1 database: queued task identity, idempotency, tenant isolation and two upgraded reopens passed.');
+ console.log('Previous public database: queued task identity, idempotency, tenant isolation and two upgraded reopens passed.');
 }finally{repository?.close();fs.rmSync(dir,{recursive:true,force:true});}

@@ -19,12 +19,23 @@ export function createLocalCalendarService({ databasePath, employee, submitInstr
   const columns=new Set(db.prepare("PRAGMA table_info(local_calendar_rule_v1)").all().map(column=>column.name));
   const migrating=!columns.has("interval_minutes");
   db.exec("BEGIN");
-  for(const [name,value] of [["interval_minutes",intervalMs/60_000],["window_start",0],["window_end",0]]){
-    if(!columns.has(name))db.exec(`ALTER TABLE local_calendar_rule_v1 ADD COLUMN ${name} INTEGER NOT NULL DEFAULT ${value}`);
+  for(const [name,value] of [["interval_minutes",intervalMs/60_000],["window_start",0],["window_end",0],["calendar_periods","'[]'"]]){
+    if(!columns.has(name))db.exec(`ALTER TABLE local_calendar_rule_v1 ADD COLUMN ${name} ${name==='calendar_periods'?'TEXT':'INTEGER'} NOT NULL DEFAULT ${value}`);
   }
   if(migrating)db.prepare("UPDATE local_calendar_rule_v1 SET next_due=?").run(now()+intervalMs);
   db.exec("COMMIT");
   const getRule=key=>key && db.prepare("SELECT * FROM local_calendar_rule_v1 WHERE actor_digest=?").get(key);
+  const period=(row,at)=>({effectiveFrom:at,anchor:row.next_due,enabled:Boolean(row.enabled),intervalMinutes:row.interval_minutes,windowStart:row.window_start,windowEnd:row.window_end});
+  // Older sync rules have no original anchor. Retain from observation onward;
+  // never backdate an advancing next_due into invented historical evidence.
+  const observe=(row,at)=>{
+    const periods=JSON.parse(row.calendar_periods);
+    if(periods.length)return periods;
+    const initial=[period(row,at)];
+    db.prepare("UPDATE local_calendar_rule_v1 SET calendar_periods=? WHERE actor_digest=?").run(JSON.stringify(initial),row.actor_digest);
+    return initial;
+  };
+  for(const row of db.prepare("SELECT * FROM local_calendar_rule_v1").all())observe(row,now());
   const nextDue=(timestamp,row={interval_minutes:intervalMs/60_000,window_start:0,window_end:0})=>allowedTime(timestamp+row.interval_minutes*60_000,row.window_start,row.window_end);
   let suspended = false, closed = false, busy = false, lastPhase = "not_synced", phaseActor = "", timer = null, scanning = false, firstReadPending = true, generation = 0;
   const actor = () => {const value=context();return value?.actorKey ? {key:crypto.createHash("sha256").update(JSON.stringify([value.center,value.actorKey])).digest("hex"),version:value.actorVersion} : null;};
@@ -38,7 +49,7 @@ export function createLocalCalendarService({ databasePath, employee, submitInstr
   function read() {
     clearPhase();const key=scope();const row=getRule(key);
     return {ok:Boolean(key),source:"local",employeeId:employee()?.id,employeeName:employee()?.name,configured:Boolean(row),enabled:Boolean(row?.enabled),intervalMinutes:row?.interval_minutes ?? intervalMs/60_000,windowStart:row?.window_start ?? 0,windowEnd:row?.window_end ?? 0,nextAt:row?.enabled?new Date(row.next_due).toISOString():null,
-      phase:busy?"syncing":lastPhase,available:available(),policy:"app_running_no_catchup"};
+      calendarPeriods:row ? JSON.parse(row.calendar_periods) : [],phase:busy?"syncing":lastPhase,available:available(),policy:"app_running_no_catchup"};
   }
   async function sync(input = weekWindow(now())) {
     if(!scope() || !available() || closed || suspended) throw new Error("local_calendar_unavailable");
@@ -74,8 +85,10 @@ export function createLocalCalendarService({ databasePath, employee, submitInstr
       const row=getRule(scope());
       if((!toggling && !setting) || !row || closed)throw new Error("local_calendar_rule_invalid");
       const updated=setting?{...row,interval_minutes:input.intervalMinutes,window_start:input.windowStart,window_end:input.windowEnd}:{...row,enabled:Number(input.enabled)};
-      db.prepare("UPDATE local_calendar_rule_v1 SET enabled=?,next_due=?,interval_minutes=?,window_start=?,window_end=? WHERE actor_digest=?")
-        .run(updated.enabled,nextDue(now(),updated),updated.interval_minutes,updated.window_start,updated.window_end,scope());
+      const at=now(),due=nextDue(at,updated),periods=observe(row,at);
+      const history=[...periods.slice(0,-1),{...periods.at(-1),effectiveUntil:at},period({...updated,next_due:due},at)];
+      db.prepare("UPDATE local_calendar_rule_v1 SET enabled=?,next_due=?,interval_minutes=?,window_start=?,window_end=?,calendar_periods=? WHERE actor_digest=?")
+        .run(updated.enabled,due,updated.interval_minutes,updated.window_start,updated.window_end,JSON.stringify(history),scope());
       generation++;verificationController.abort();verificationController=new AbortController();cancel();if(busy)lastPhase="not_synced";if(toggling && input.enabled)firstReadPending=true;
       notify();return read();
     },
@@ -96,6 +109,7 @@ export function createLocalCalendarService({ databasePath, employee, submitInstr
           if(status.state!=="authenticated") {lastPhase="waiting_connection";notify();return;}
           db.prepare("INSERT INTO local_calendar_rule_v1 (actor_digest,enabled,next_due) VALUES(?,1,?) ON CONFLICT(actor_digest) DO NOTHING").run(key,timestamp);
           row=db.prepare("SELECT * FROM local_calendar_rule_v1 WHERE actor_digest=?").get(key);
+          observe(row,timestamp);
           if(!row.enabled)return;
         }
         if(busy)return;

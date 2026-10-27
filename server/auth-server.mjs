@@ -1,3 +1,13 @@
+import { applyPersonnelGovernanceAuthorization } from "./auth/personnel-governance-authorization.mjs";
+import { feishuScopedAuthorizationRegistration } from "../desktop-channel-mvp/shared/feishu-scoped-authorization.mjs";
+import { feishuAuthorizationRegistration } from "../desktop-channel-mvp/shared/feishu-authorization-operation.mjs";
+import { localPersonalAutomationRegistrationV2 } from "../desktop-channel-mvp/shared/local-personal-automation-contract-v2.mjs";
+import { matchesLocalScheduleConfigContext } from "../desktop-channel-mvp/shared/local-schedule-config-scope.mjs";
+import { localPersonalAutomationRegistration } from "../desktop-channel-mvp/shared/local-personal-automation-contract.mjs";
+import { createFortressIdentityClient } from "./auth/fortress-identity-client.mjs";
+import { createFortressSessionProjection, normalizeAdminMatchValue } from "./auth/fortress-session-projection.mjs";
+import { createTriggerReviewWritebackAuthorization } from "./triggers/trigger-review-writeback-authorization.mjs";
+import { createFortressDepartmentDirectoryService } from "./auth/fortress-department-directory-service.mjs";
 import { createGroupStudioSessionService } from "./group-studio-session-service.mjs";
 import { createHrTrainingCallbackAuthorization } from "./triggers/hr-training-callback-authorization.mjs";
 import { projectEffectiveDigitalEmployees } from "./effective-digital-employee-projection.mjs";
@@ -76,17 +86,10 @@ import { createExecutionRecoverySessionResolver } from "./auth/execution-recover
 import { createRuntimeTaskActorDisplayNameResolver } from "./auth/runtime-task-actor-display-name.mjs";
 import { createRuntimeTaskActorDisplayNameCache } from "./auth/runtime-task-actor-display-name-cache.mjs";
 import { createOpsRuntimePerformanceObserver } from "./ops-runtime-performance-observer.mjs";
-import { applyPersonnelGovernanceAuthorization } from "./auth/personnel-governance-authorization.mjs";
 import { dataFlowExpectedEnterpriseIdentity } from "./auth/dataflow-device-session-identity.mjs";
 import {
-  buildFortressDepartmentDirectory,
   createFortressDepartmentGovernanceHelpers,
 } from "./auth/fortress-department-governance.mjs";
-import {
-  buildPlatformVirtualDepartmentDirectory,
-  mergeDepartmentDirectoryEntries,
-  mergeDepartmentOwnerEntries,
-} from "./digital-employee-department-directory.mjs";
 import {
   activeDemoAccountProjection,
   projectFortressAccountStatus,
@@ -115,7 +118,7 @@ import {
   verifyState,
 } from "./auth/server-support.mjs";
 import { createAssetPackageDownloadStore } from "./asset-package-download-store.mjs";
-import { loadSystemImportStore } from "./system-import-state-store.mjs";
+import { createSystemImportPersistence } from "./system-import-persistence.mjs";
 import { createProviderRequestQueue } from "./agent-runtime/provider-request-queue.mjs";
 import {
   BINDING_CONTRACT_VERSION,
@@ -318,6 +321,8 @@ import { createGroupRunCoordinator } from "./agent-runtime/group-run-coordinator
 import { createGroupExecutionContext } from "./agent-runtime/group-execution-context-v1.mjs";
 import { createGroupArtifactDeliveryAuthorizer } from "./agent-runtime/group-artifact-delivery-authorizer.mjs";
 import { createGroupTaskExecutor } from "./agent-runtime/group-task-executor.mjs";
+import { createGroupConsultationService } from "./agent-runtime/group-consultation-service.mjs";
+import { groupContractError } from "./agent-runtime/group-contracts-v1.mjs";
 import { createReferenceTaskAdmissionService } from "./agent-runtime/reference-task-admission-service.mjs";
 import { groupContentDigest } from "./agent-runtime/group-contracts-v1.mjs";
 import { evaluateDigitalEmployeeEntitlement } from "./digital-employee-entitlement.mjs";
@@ -460,6 +465,9 @@ const DIGITAL_EMPLOYEE_PROFILE_STORE_PATH =
 const SYSTEM_IMPORT_STORE_PATH =
   process.env.SYSTEM_IMPORT_STORE_PATH ||
   path.join(LOCAL_DATA_DIR, "system-import-state.json");
+const systemImportPersistence = createSystemImportPersistence({
+  storePath: SYSTEM_IMPORT_STORE_PATH, mode: process.env.SYSTEM_IMPORT_STORE_MODE || "json",
+});
 const EVALUATION_DATASET_STORE_PATH =
   process.env.EVALUATION_DATASET_STORE_PATH ||
   path.join(LOCAL_DATA_DIR, "evaluation-dataset-reviews.json");
@@ -513,8 +521,6 @@ const resolveExecutionRecoverySession = createExecutionRecoverySessionResolver({
 });
 const providerRequestQueue = createProviderRequestQueue();
 const fortressGovernanceCache = new Map();
-let fortressDepartmentDirectoryCache = null;
-let fortressWorkerDepartmentDirectoryCache = null;
 const {
   buildFortressDepartmentGovernanceRow,
   buildFortressTopDepartmentOwnerDirectory,
@@ -529,10 +535,32 @@ const {
   departments,
   digitalEmployees,
 });
+const { verifyFortressTicket, fetchFortressUser, tryFetchFortressUser, fetchFortressUsersByIds, fetchFortressDepartmentTree } = createFortressIdentityClient({
+  fortressCredentials, FORTRESS_VERIFY_TICKET_URL, FORTRESS_USER_INFO_URL, FORTRESS_DEPARTMENTS_URL, FORTRESS_USER_BATCH_SIZE, fortressDirectoryUserKey,
+});
 const personnelGovernanceStore = createPersonnelGovernanceStore({
   projectRoot,
   storePath: PERSONNEL_DRAFT_STORE_PATH,
   redactError,
+});
+const { mapFortressUserToSession, isFortressAdminMember } = createFortressSessionProjection({
+  personnel, departmentGovernance, departmentPath,
+  resolveAuthorizationAssignment: session => personnelGovernanceStore.resolveAuthorizationAssignment(session),
+  FORTRESS_TICKET_USER_ID_TYPE, ADMIN_FEISHU_USER_IDS, ADMIN_EMPLOYEE_NOS, ADMIN_NICK_NAMES, ADMIN_FULL_NAMES, ADMIN_EMAILS,
+});
+const {
+  resolveSystemWorkerDepartmentDirectory,
+  resolveDigitalEmployeeDepartmentDirectory,
+} = createFortressDepartmentDirectoryService({
+  fortressCredentials,
+  fetchFortressDepartmentTree,
+  fetchFortressUsersByIds,
+  uniqueFortressMembers,
+  buildFortressTopDepartmentOwnerDirectory,
+  readGovernanceForSession: (session) => personnelGovernanceStore.readForSession(session),
+  departments,
+  personnel,
+  cacheMs: FORTRESS_SYNC_CACHE_MS,
 });
 const controlPlaneStore = createControlPlaneStore({
   projectRoot,
@@ -641,7 +669,7 @@ triggerPersistence.configRepository.applyConfigurationRegistration({
 });
 applyPublishedSkillPolicyHeadPromotion({
   configRepository: triggerPersistence.configRepository,
-  publishedBusinessSkills: loadSystemImportStore(SYSTEM_IMPORT_STORE_PATH).publishedBusinessSkills,
+  publishedBusinessSkills: systemImportPersistence.load().publishedBusinessSkills,
 });
 const triggerConfiguration = triggerPersistence.configRepository.loadPublishedConfiguration();
 const toolConnectionAuthority = createToolConnectionAuthority({
@@ -1071,6 +1099,17 @@ const fxiaokeTriggerWritebackAdapter = createFxiaokeTriggerObjectReviewWriteback
   },
   requestJson: fxiaokeCrmServiceClient.requestJson,
 });
+const {
+  currentTriggerReviewWritebackAuthorization,
+  triggerReviewAuthorizationDigest,
+} = createTriggerReviewWritebackAuthorization({
+  triggerBindingRegistry,
+  triggerTaskDefinitionRegistry,
+  triggerWritebackBindingRegistry,
+  currentDigitalEmployees,
+  deriveTriggerServerKey,
+  getWritebackAdapterId: () => fxiaokeTriggerWritebackAdapter.adapterId,
+});
 const triggerAttachmentWorkspaceService = createTriggerAttachmentWorkspaceService();
 const sharedDigitalEmployeeAgentRunner = createResponsesAgentRunner({
   providerAdapterRegistry: createDefaultProviderAdapterRegistry(),
@@ -1335,7 +1374,7 @@ const runtimeToolCapabilities = createRuntimeToolCapabilities({ projectRoot, ass
 const managedOpenApiTools = runtimeToolCapabilities.descriptors;
 const deviceExecutionServices = runtimeTaskPersistence.repository.deviceReads ? createDeviceExecutionCenterServices({
   idempotentEffectService: runtimeTaskPersistence.idempotentEffectService, operationReceiptProjector: runtimeTaskPersistence.operationReceiptProjector,
-  repository: runtimeTaskPersistence.repository, operations: runtimeToolCapabilities.deviceExecutionOperations(),
+  repository: runtimeTaskPersistence.repository, operations: [...runtimeToolCapabilities.deviceExecutionOperations(),feishuAuthorizationRegistration,localPersonalAutomationRegistration,localPersonalAutomationRegistrationV2,feishuScopedAuthorizationRegistration],
   resolveActor: session => {
     const route = resolveCenterSessionRoute({ session, channelId: "desktop", employeeId: "device-read" });
     return { tenantScope: route.tenantScope, actorDigest: route.actorSubjectDigest };
@@ -1346,8 +1385,28 @@ const deviceExecutionServices = runtimeTaskPersistence.repository.deviceReads ? 
     return resolveExecutionRecoverySession(admission.actorLocator, { sessionId: task.sessionId });
   },
   isPublished: entry => {
+    if(entry.platformBuiltin===true && [feishuAuthorizationRegistration.descriptor,feishuScopedAuthorizationRegistration.descriptor,localPersonalAutomationRegistration.descriptor,localPersonalAutomationRegistrationV2.descriptor].includes(entry.descriptor))return true;
     const current = toolAssetRepository.resolvePublished(entry.descriptor.toolId);
     return current?.kind === "builtin" && current.assetRevision === entry.publicationRevision && current.catalog?.credentialMode === entry.descriptor.credentialMode;
+  },
+  authorizeTaskOperation:async({task,session})=>{try{return await personalAutomationService.authorizeLocalScheduleTask(session,task);}catch{return false;}},
+  authorizePlatformOperation: async ({task, session, entry, input}) => {
+    try {
+      if ([feishuAuthorizationRegistration.descriptor.operationId,feishuScopedAuthorizationRegistration.descriptor.operationId].includes(entry.descriptor.operationId)) {
+        if (task.sourceSystemId === "local-personal-automation") return false;
+        await personalAutomationService.authorizeConversation(session, task.taskId);
+        return true;
+      }
+      if (entry.descriptor.operationId === localPersonalAutomationRegistrationV2.descriptor.operationId) {
+        const employees = currentExecutionEmployees();
+        if (!matchesLocalScheduleConfigContext(input, employees.find(employee => employee.id === task.employeeId))) return false;
+        if (input.employeeId && !employees.some(employee => employee.id === input.employeeId &&
+          digitalEmployeeAccessHandlers.canInvoke({channelId: "desktop", employee, session}))) return false;
+      }
+      await personalAutomationService.authorizeConversation(session, task.taskId);
+      await personalAutomationService.authorizeLocalScheduleTask(session, task);
+      return true;
+    } catch { return false; }
   },
   isManagedHttpsRequest: managedHttpsRequest,
 }) : null;
@@ -1452,6 +1511,7 @@ const digitalEmployeeChatHandlers = createDigitalEmployeeChatHandlers({
   taskArtifactService,
   getGroupExecutionContext: () => groupExecutionContext,
   getGroupTaskRepository: () => runtimeTaskPersistence.repository,
+  getGroupInteractionService: () => groupTaskInteractionService,
   sandboxExecPrepareService: desktopSandboxExecToolPrepareService,
   deviceExecutionRuntimeTools: deviceExecutionServices?.tools,
   bindDeviceExecutionTask: deviceExecutionServices?.bindTask,
@@ -1461,6 +1521,7 @@ const digitalEmployeeChatHandlers = createDigitalEmployeeChatHandlers({
 const desktopPresence = createDesktopPresence({scopeFor: session => resolveCenterSessionRoute({session,employeeId:"personal-automations",channelId:"desktop"})});
 const desktopPresenceHandlers = createDesktopPresenceRoutes({presence:desktopPresence,requireSession,readJsonBody,sendJson});
 personalAutomationService = createPersonalAutomationService({
+  localAuthorizationKey:crypto.createHmac("sha256",process.env.SESSION_FOUNDATION_ENCRYPTION_KEY||sessionSecret).update("local-personal-automation.v1").digest(),
   repository: runtimeTaskPersistence.repository.personalAutomations,
   taskRepository: runtimeTaskPersistence.repository,
   ownerRepository: runtimeTaskPersistence.personalAutomationOwnerRepository,
@@ -1478,7 +1539,7 @@ personalAutomationService = createPersonalAutomationService({
     employee, businessSkills:taskBoundSkills([...basicSkills,...systemImportHandlers.listRuntimeBusinessSkills({})],task),
   }).callableSkills,
 });
-const personalAutomationHandlers = createPersonalAutomationRoutes({service:personalAutomationService,requireSession,readJsonBody,sendJson,
+const personalAutomationHandlers = createPersonalAutomationRoutes({service:personalAutomationService,localRulesOnly:true,requireSession,readJsonBody,sendJson,
   readDeviceConnection:context=>deviceExecutionServices?.connection(context),
   bindDeviceTask:context=>deviceExecutionServices?.bindTask(context),
   readWorkspaceConnection:({req,session})=>{
@@ -1611,13 +1672,14 @@ systemImportHandlers = createSystemImportHandlers({
   sendJson,
   onPublishedBusinessSkillHead: () => applyPublishedSkillPolicyHeadPromotion({
     configRepository: triggerPersistence.configRepository,
-    publishedBusinessSkills: loadSystemImportStore(SYSTEM_IMPORT_STORE_PATH).publishedBusinessSkills,
+    publishedBusinessSkills: systemImportPersistence.load().publishedBusinessSkills,
   }),
   systemImportStorePath: SYSTEM_IMPORT_STORE_PATH,
+  systemImportPersistence,
   evaluationDatasetStorePath: EVALUATION_DATASET_STORE_PATH,
 });
 const startupHarnessReadiness = await inspectPublishedSkillHarnessReadiness({
-  publishedSkills: Object.values(loadSystemImportStore(SYSTEM_IMPORT_STORE_PATH).publishedBusinessSkills || {}),
+  publishedSkills: Object.values(systemImportPersistence.load().publishedBusinessSkills || {}),
   skillHarnessRunner,
 });
 if (!startupHarnessReadiness.ok) {
@@ -1782,13 +1844,10 @@ const groupTaskAdmission = createReferenceTaskAdmissionService({
   canInvokeEmployee: ({ session, employee, channelId }) => evaluateDigitalEmployeeEntitlement({ employee, session, channelId }).callable,
 });
 const groupExecutionContext = createGroupExecutionContext({
+  recoverAdmission: task => groupTaskAdmission.recover(task),
   taskRepository: runtimeTaskPersistence.repository,
   readTaskMaterialBindings: (taskId, options) => runtimeTaskPersistence.taskMaterialBindingRepository.getSet(taskId, options)?.bindings || [],
   resolveStepMaterialBindings: (context) => groupMaterialBindingResolver.resolveStep(context),
-  authorizeTask: async ({ task }) => {
-    await groupTaskAdmission.recover(task);
-    return true;
-  },
 });
 const groupTaskExecutor = createGroupTaskExecutor({
   contextResolver: groupExecutionContext,
@@ -1797,11 +1856,26 @@ const groupTaskExecutor = createGroupTaskExecutor({
   providerLeaseResolver: ({ employee }) => resolveTriggerReviewProviderLease(employee),
   taskArtifactService,
   workspaceManager: runtimeTaskWorkspaceManager,
+  executionContinuationRepository: runtimeTaskPersistence.executionContinuationRepository,
+  consultationService: {createInputSource:(task,ownership)=>groupConsultationService.createInputSource(task,ownership),
+    resolveFollowupContext:task=>groupConsultationService.resolveFollowupContext(task),assertCompletion:task=>groupConsultationService.assertCompletion(task),
+    completedEvidence:task=>groupConsultationService.completedEvidence(task),
+    assertEvidenceCurrent:(task,outputs)=>groupConsultationService.assertEvidenceCurrent(task,outputs),
+    executionSlotAvailable:(task,context)=>groupConsultationService.executionSlotAvailable(task,context)},
+  resolveMembers: async ({identity,context}) => {
+    const group = runtimeTaskPersistence.repository.groups.readGroupVersion(identity.actor,context.groupId,context.groupVersion);
+    return (group?.members || []).flatMap(member=>{
+      const employee=currentExecutionEmployees().find(item=>item.id===member.employeeId && String(item.version)===member.employeeVersion);
+      return employee && evaluateDigitalEmployeeEntitlement({employee,session:identity.session,channelId:"desktop"}).callable
+        ? [{employeeId:member.employeeId,employeeVersion:member.employeeVersion,name:employee.name,
+          description:employee.description || "",skillIds:(employee.skills || []).map(item=>typeof item==="string"?item:item.skillId||item.id).filter(Boolean)}] : [];
+    });
+  },
   createToolExecutor: ({ employee, identity, context, task, ownership, dependencyContext }) =>
     digitalEmployeeChatHandlers.createGroupToolExecutor({
       employee, executionIdentity: identity, dependencyContext, task, ownership, context,
+      consultationToolExecutor:groupConsultationService.createToolExecutor({task,context}),
     }),
-  recoverAdmission: (task) => groupTaskAdmission.recover(task),
   resolveInputs: async ({ context, session }) => {
     const route = resolveCenterSessionRoute({ channelId: "group_orchestrator", employeeId: "group-orchestrator", session, sessionKey: `group:${context.goalId}` });
     const current = await runtimeSessionPersistence.sessionRepository.readCurrentSession(route);
@@ -1812,8 +1886,27 @@ const groupTaskExecutor = createGroupTaskExecutor({
     return { objectiveText: textFor(context.objectiveRef), instructionText: textFor(context.instructionRef), references: context.dependencyRefs || [] };
   },
 });
+const groupConsultationService = createGroupConsultationService({taskRepository:runtimeTaskPersistence.repository,
+  contextResolver:groupExecutionContext,admission:groupTaskAdmission,persistTextReference:persistGroupTextReference,
+  readTextReference:input=>groupStudioSessionService.readTextReference(input),
+  taskArtifactService,workerPump:runtimeTaskWorkerPump});
+const referenceTaskInteractions = digitalEmployeeChatHandlers.createReferenceTaskInteractions({
+  taskRepository:runtimeTaskPersistence.repository,workerPump:runtimeTaskWorkerPump,
+  authorize:async(task,{readOnly=false}={})=>{
+    if(!readOnly) return (await groupExecutionContext.resolveForExecution(task)).context;
+    const identity=await groupTaskAdmission.recover(task);
+    const run=runtimeTaskPersistence.repository.groups.readRun(identity.actor,task.submissionScope.slice(6));
+    const group=run && runtimeTaskPersistence.repository.groups.readGroupVersion(identity.actor,run.groupId,run.groupVersion);
+    if(!run || run.cancelRequested || !group?.members.some(m=>m.employeeId===task.employeeId && m.employeeVersion===task.employeeVersion))throw groupContractError("group_execution_task_inactive");
+    return identity;
+  },
+});
+const groupTaskInteractionService = Object.freeze({...referenceTaskInteractions,
+  listForSession:session=>referenceTaskInteractions.list(actorFromSession({session,tenantScope:process.env.SESSION_FOUNDATION_TENANT_SCOPE,resolveRoute:resolveCenterSessionRoute})),
+});
 const groupRunCoordinator = createGroupRunCoordinator({
   taskRepository: runtimeTaskPersistence.repository,
+  reconcileConsultations:async task=>{await groupConsultationService.reconcile(task);await groupTaskInteractionService.reconcile(task);},
   authorizeRun: async () => true,
   authorizeStep: async ({ session, step }) => {
     const employee = currentDigitalEmployees().find((item) => item.id === step.employeeId && String(item.version || "") === step.employeeVersion);
@@ -1830,7 +1923,7 @@ const groupRunCoordinator = createGroupRunCoordinator({
   buildSubmission: async ({ actor, session, step, run, materialBindings = [] }) => {
     const key = groupContentDigest({ tenantScope: actor.tenantScope, actorIssuer: actor.actorIssuer, actorSubjectDigest: actor.actorSubjectDigest, runId: run.runId, planId: run.planId, planRevision: run.planRevision, stepId: step.stepId, round: step.round });
     const now = new Date().toISOString();
-    const submission = { taskId: `group_task_${key}`, ...actor, employeeId: step.employeeId, employeeVersion: step.employeeVersion, sessionId: null, sourceSystemId: "group_studio", channelId: "desktop", taskType: "group_step", submissionScope: `group:${run.runId}`, idempotencyKey: key, inputDigest: groupContentDigest(step), executionInputRef: step.instructionRef, maxRecoveries: 0, createdAt: now, availableAt: now };
+    const submission = { taskId: `group_task_${key}`, ...actor, employeeId: step.employeeId, employeeVersion: step.employeeVersion, sessionId: null, sourceSystemId: "group_studio", channelId: "desktop", taskType: "group_step", submissionScope: `group:${run.runId}`, idempotencyKey: key, inputDigest: groupContentDigest(step), executionInputRef: step.instructionRef, maxRecoveries: 1, createdAt: now, availableAt: now };
     await groupTaskAdmission.prepare({ task: submission, session });
     if (materialBindings.length) {
       const routeDigest = groupContentDigest({ tenantScope: actor.tenantScope, actorIssuer: actor.actorIssuer, actorSubjectDigest: actor.actorSubjectDigest, runId: run.runId, planRevision: run.planRevision, stepId: step.stepId });
@@ -1848,6 +1941,35 @@ const groupRunCoordinator = createGroupRunCoordinator({
 
 
 const groupStudioHandlers = createGroupStudioHandlers({
+  taskInteractionService:groupTaskInteractionService,
+  readConsultation:async({actor,session,question})=>{
+    const run=runtimeTaskPersistence.repository.groups.readRun(actor,question.runId);
+    const plan=run && runtimeTaskPersistence.repository.groups.readPlan(actor,run.planId,run.planRevision);
+    const sender=plan?.steps.find(step=>step.stepId===question.senderStepId);
+    const authorize=()=>{
+      for(const [id,version] of [[sender?.employeeId,sender?.employeeVersion],[question.recipientEmployeeId,question.execution?.recipientEmployeeVersion]]){
+        if(!id && question.recipientKind!=="employee")continue;
+        const employee=currentExecutionEmployees().find(item=>item.id===id);
+        if(!employee || (version && String(employee.version)!==version) || !evaluateDigitalEmployeeEntitlement({employee,session,channelId:"desktop"}).callable)throw groupContractError("group_authorization_denied");
+      }
+    };
+    authorize();
+    const body=await groupStudioSessionService.readTextReference({session,goalId:run.goalId,reference:question.bodyRef});
+    let answer=null;
+    if(question.answerRef && question.execution){
+      const child=runtimeTaskPersistence.repository.get(question.execution.recipientTaskId,{tenantScope:actor.tenantScope});
+      if(!child || child.status!=="completed" || child.cancelRequested)throw groupContractError("group_artifact_not_available");
+      const resolved=await taskArtifactService.resolveDownload({...actor,taskId:child.taskId,employeeId:child.employeeId,artifactId:question.answerRef.refId});
+      try{if(resolved.artifact.sizeBytes>256*1024)throw groupContractError("group_artifact_not_available");answer=await resolved.handle.readFile({encoding:"utf8"});}
+      finally{await resolved.handle.close();}
+    }
+    const messages=[];
+    for(const message of question.messages||[])messages.push({messageId:message.messageId,status:message.status,
+      body:await groupStudioSessionService.readTextReference({session,goalId:run.goalId,reference:message.bodyRef})});
+    authorize();
+    return {messages,...(question.followupOf?{followupOf:{questionId:question.followupOf.questionId}}:{}),questionId:question.questionId,runId:run.runId,senderStepId:question.senderStepId,senderEmployeeId:sender.employeeId,
+      recipientEmployeeId:question.recipientEmployeeId,status:run.cancelRequested?"canceled":question.status,body,answer,contextArtifactIds:question.contextArtifactIds};
+  },
   workItemDisplayRepository: runtimeTaskPersistence.workItemDisplayRepository,
   resolveGoalCreatedAt: groupStudioSessionService.readers.resolveGoalCreatedAt,
   resolveReviewerSkill: () => (systemImportHandlers?.listRuntimeBusinessSkills?.({}) || businessSkills)
@@ -1896,8 +2018,9 @@ await scheduleCancellationCoordinator.start();
 runtimeTaskWorkerPump.reconcileOnStartup();
 await artifactRetentionCleanupCoordinator.start();
 runtimeTaskWorkerPump.start({
-  resolveExecutionLifecycle: (task) => scheduleRuntime.lifecycle.resolveExecutionLifecycle(task),
-  resolveExecutor: (task) => (task?.taskType === "group_step" ? ((ownership) => groupTaskExecutor.execute(task, ownership)) : null) ||
+  resolveExecutionLifecycle: (task) => ["group_step","group_consultation"].includes(task.taskType)
+    ? {afterCanonicalOutcome:async()=>{await groupConsultationService.reconcile(task);await groupTaskInteractionService.reconcile(task);}} : scheduleRuntime.lifecycle.resolveExecutionLifecycle(task),
+  resolveExecutor: (task) => (["group_step","group_consultation"].includes(task?.taskType) ? ((ownership) => groupTaskExecutor.execute(task, ownership)) : null) ||
     triggerTaskExecutorResolver.resolvePersistentTaskExecutor(task) ||
     scheduleRuntime.lifecycle.resolvePersistentTaskExecutor(task) ||
     opsDiagnosisTaskService.resolvePersistentTaskExecutor(task) ||
@@ -1905,7 +2028,7 @@ runtimeTaskWorkerPump.start({
 });
 
 await scheduleRuntime.start();
-if (runtimeTaskPersistence.repository.personalAutomations.enabled) void personalAutomationScanner.start();
+// Personal clocks belong to Desktop main. Retained Center rows are migration/history only.
 
 const localTestFrontend = createLocalTestFrontend({
   enabled: process.env.EMANAGER_LOCAL_MODE === "1",
@@ -2314,6 +2437,7 @@ function shutdownCenter() {
     hrTrainingContentEvaluationRetryTimers.clear();
     desktopMaterialIntakeService.close();
     runtimeTaskPersistence.close();
+    systemImportPersistence.close();
   })();
   return shutdownPromise;
 }
@@ -2468,7 +2592,7 @@ function listDigitalEmployees(res, url) {
     persistence: {
       kind: "mvp-file-store",
       productionReady: false,
-      path: "data/local/system-import-state.json + data/local/digital-employee-profiles.json + data/local/control-plane-subsystems.json + data/local/digital-employee-department-changes.json + data/local/digital-employee-responsibilities.json + data/local/digital-employee-runtime-config.json + data/local/governed-schedules.sqlite + data/local/schedule-controls.sqlite + data/local/digital-employee-model-bindings.json (read-only compatibility) + data/local/system-worker-config.json (auxiliary lanes) + data/local/digital-employee-runtime-events.json + data/local/digital-employee-lifecycle.json",
+      path: `${systemImportPersistence.descriptor.path || "governance-asset-store"} + data/local/digital-employee-profiles.json + data/local/control-plane-subsystems.json + data/local/digital-employee-department-changes.json + data/local/digital-employee-responsibilities.json + data/local/digital-employee-runtime-config.json + data/local/governed-schedules.sqlite + data/local/schedule-controls.sqlite + data/local/digital-employee-model-bindings.json (read-only compatibility) + data/local/system-worker-config.json (auxiliary lanes) + data/local/digital-employee-runtime-events.json + data/local/digital-employee-lifecycle.json`,
       note: "包含技能/员工评审写入的人员审批和 MVP 试运行状态、管理员应用的员工展示名称、已批准的归属变更、责任分工与 Tool 绑定覆盖记录、数字员工与主 Worker 共用的已生效运行配置及待审修订、管理员登记但默认停用的权威 Schedule 与任务级模型安全投影、已接共享 Runtime 与 Center 时钟的 Schedule control/run/outbox 权威、辅助 Worker Lane 概要、管理员直接生效的员工生命周期状态，以及任务调用 event 汇总出的使用统计；生产仍需正式人员治理库、RBAC、运行审计和指标仓库。",
     },
   });
@@ -2577,12 +2701,7 @@ function listBusinessSkills(res, url) {
     ok: true,
     businessSkills: items,
     catalogSource: "runtime_catalog_plus_mvp_publications",
-    persistence: {
-      kind: "mvp-file-store",
-      productionReady: false,
-      path: "data/local/system-import-state.json",
-      note: "包含通过技能/员工评审生成并写入 ignored data/local MVP 文件存储的发布目录项；生产仍需正式 Skill registry、RBAC 和审计。",
-    },
+    persistence: systemImportPersistence.descriptor,
   });
 }
 
@@ -2685,11 +2804,6 @@ async function refreshFortressSessionIdentity(session) {
   }, member);
 }
 
-function refreshDemoSessionIdentity(session) {
-  const account = demoAccounts.find((item) => item.email === session.email);
-  return account ? mapDemoAccountToSession(account) : null;
-}
-
 function sendSessionDecision(res, decision = null) {
   const error = decision?.error || "authentication_required";
   const statusCode = decision?.statusCode || 401;
@@ -2701,63 +2815,6 @@ function sendSessionDecision(res, decision = null) {
     error,
     contractVersion: "session-authorization.v1",
   });
-}
-
-async function verifyFortressTicket(ticket) {
-  const { appId, appSecret } = fortressCredentials();
-  const body = await postFortressJson(`${trimTrailingSlash(FORTRESS_VERIFY_TICKET_URL)}/${encodeURIComponent(appId)}`, {
-    RequestID: requestId("sso-ticket"),
-    AppSecret: appSecret,
-    Ticket: ticket,
-  });
-  if (!body.NickName && !body.Username) {
-    throw new Error("Fortress ticket response did not include a user nickname");
-  }
-  return body;
-}
-
-async function fetchFortressUser(userId, userIdType) {
-  const { appId, appSecret } = fortressCredentials();
-  if (!userId) throw new Error("Fortress user lookup requires a user id");
-  const body = await postFortressJson(`${trimTrailingSlash(FORTRESS_USER_INFO_URL)}/${encodeURIComponent(userId)}`, {
-    RequestID: requestId("user-info"),
-    AppID: appId,
-    AppSecret: appSecret,
-    UserIDType: userIdType,
-  });
-  if (!body.Member) throw new Error("Fortress user response did not include Member");
-  return body.Member;
-}
-
-async function tryFetchFortressUser(userId, userIdType) {
-  try {
-    return await fetchFortressUser(userId, userIdType);
-  } catch {
-    return null;
-  }
-}
-
-async function fetchFortressUsersByIds(userIds, userIdType) {
-  const ids = [...new Set(userIds.filter(Boolean))];
-  const directory = new Map();
-  if (!ids.length) return directory;
-
-  const { appId, appSecret } = fortressCredentials();
-  for (let index = 0; index < ids.length; index += FORTRESS_USER_BATCH_SIZE) {
-    const batch = ids.slice(index, index + FORTRESS_USER_BATCH_SIZE);
-    const body = await postFortressJson(FORTRESS_USER_INFO_URL, {
-      RequestID: requestId("users-info"),
-      UserIDs: batch,
-      AppID: appId,
-      AppSecret: appSecret,
-      UserIDType: userIdType,
-    });
-    for (const member of Array.isArray(body.Members) ? body.Members : []) {
-      const key = fortressDirectoryUserKey(member);
-      if (key) directory.set(key, member);
-    }
-  }
-  return directory;
 }
 
 async function listFortressDepartments(req, res, url) {
@@ -2817,303 +2874,6 @@ async function listFortressDepartmentGovernance(req, res, url) {
     payload,
   });
   return sendJson(res, 200, payload);
-}
-
-async function fetchFortressDepartmentTree(departmentId) {
-  const { appId, appSecret } = fortressCredentials();
-  const body = await postFortressJson(FORTRESS_DEPARTMENTS_URL, {
-    RequestID: requestId("departments"),
-    DepartmentID: departmentId,
-    AppID: appId,
-    AppSecret: appSecret,
-  });
-  if (!body.Root) throw new Error("Fortress departments response did not include Root");
-  return body.Root;
-}
-
-async function resolveSystemWorkerDepartmentDirectory(session = {}, { allowStale = true } = {}) {
-  const now = Date.now();
-  if (fortressWorkerDepartmentDirectoryCache?.expiresAt > now) {
-    return { ...fortressWorkerDepartmentDirectoryCache.payload, freshness: "fresh" };
-  }
-
-  const { appId, appSecret } = fortressCredentials();
-  if (appId && appSecret) {
-    try {
-      const root = await fetchFortressDepartmentTree("0");
-      const directory = buildFortressDepartmentDirectory(root);
-      const rootEntry = directory.find((item) => item.directoryId === String(root.ID || "0")) || directory[0];
-      const topDepartments = directory.filter((item) => item.parentId === rootEntry?.id);
-      const virtualDirectory = buildPlatformVirtualDepartmentDirectory({ departments, personnel });
-      const generatedAt = new Date(now).toISOString();
-      const payload = {
-        source: "fortress-v3",
-        freshness: "fresh",
-        generatedAt,
-        departmentIdContract: "fortress-department-path.v1",
-        departments: mergeDepartmentDirectoryEntries(virtualDirectory.departments, topDepartments).map(safeWorkerDepartment),
-      };
-      fortressWorkerDepartmentDirectoryCache = {
-        payload,
-        expiresAt: now + FORTRESS_SYNC_CACHE_MS,
-      };
-      return payload;
-    } catch (error) {
-      if (allowStale && fortressWorkerDepartmentDirectoryCache?.payload) {
-        return { ...fortressWorkerDepartmentDirectoryCache.payload, freshness: "stale" };
-      }
-      if (session.identitySource === "fortress-sso-v3") throw error;
-    }
-  }
-
-  if (session.identitySource === "fortress-sso-v3") {
-    throw new Error("Fortress department directory is unavailable");
-  }
-  return {
-    source: "demo-catalog",
-    freshness: "degraded",
-    generatedAt: "",
-    departmentIdContract: "demo-department-id.v1",
-    departments: departments.filter((department) => department.parentId === "company").map(safeWorkerDepartment),
-  };
-}
-
-function safeWorkerDepartment(department = {}) {
-  return {
-    id: cleanText(department.id),
-    directoryId: cleanText(department.directoryId || department.id),
-    name: cleanText(department.name),
-    label: cleanText(department.label || department.name),
-    parentId: cleanText(department.parentId),
-    source: cleanText(department.source || "identity-directory"),
-  };
-}
-
-async function resolveDigitalEmployeeDepartmentDirectory(session) {
-  const { appId, appSecret } = fortressCredentials();
-  if (!appId || !appSecret) {
-    throw new Error("Fortress department directory is not configured");
-  }
-  const now = Date.now();
-  if (!fortressDepartmentDirectoryCache || fortressDepartmentDirectoryCache.expiresAt <= now) {
-    const root = await fetchFortressDepartmentTree("0");
-    const memberIds = uniqueFortressMembers([root]).map((member) => member.FeishuUserID).filter(Boolean);
-    const memberDirectory = await fetchFortressUsersByIds(memberIds, "feishuID");
-    const leaderIds = [...new Set(
-      [...memberDirectory.values()].map((member) => member.LeaderUserID).filter(Boolean),
-    )].filter((leaderId) => !memberDirectory.has(leaderId));
-    const leaderDirectory = await fetchFortressUsersByIds(leaderIds, "feishuID");
-    const fortressUsers = new Map([...memberDirectory, ...leaderDirectory]);
-    fortressDepartmentDirectoryCache = {
-      departments: buildFortressDepartmentDirectory(root).filter((department) => department.id !== "0"),
-      personnel: buildFortressTopDepartmentOwnerDirectory(root, fortressUsers),
-      expiresAt: now + FORTRESS_SYNC_CACHE_MS,
-      generatedAt: new Date(now).toISOString(),
-    };
-  }
-  const virtualDirectory = buildPlatformVirtualDepartmentDirectory({ departments, personnel });
-  const directoryDepartments = mergeDepartmentDirectoryEntries(
-    virtualDirectory.departments,
-    fortressDepartmentDirectoryCache.departments,
-  );
-  const governance = personnelGovernanceStore.readForSession(session);
-  const governanceOwnerCandidates = [
-    ...(Array.isArray(governance.addedPeople) ? governance.addedPeople : []),
-    session,
-  ]
-    .map((person) => canonicalDirectoryOwner(person, directoryDepartments))
-    .filter(Boolean);
-  return {
-    source: "fortress-v3",
-    generatedAt: fortressDepartmentDirectoryCache.generatedAt,
-    departments: directoryDepartments,
-    personnel: mergeDepartmentOwnerEntries(
-      governanceOwnerCandidates,
-      virtualDirectory.personnel,
-      fortressDepartmentDirectoryCache.personnel,
-    ),
-  };
-}
-
-function canonicalDirectoryOwner(person = {}, departments = []) {
-  const role = cleanText(person.governanceRole || person.role);
-  const status = cleanText(person.status || "启用");
-  if (!["系统管理员", "平台管理员", "部门负责人", "部门管理员", "业务管理员"].includes(role) || status === "停用") {
-    return null;
-  }
-  const id = cleanText(person.id || person.employeeId || person.feishuUserId);
-  if (!id) return null;
-  const departmentId = canonicalDirectoryDepartmentId(person, departments);
-  if (!departmentId) return null;
-  return {
-    id,
-    name: cleanText(person.name || person.displayName || id),
-    departmentId,
-    role,
-    status,
-    source: cleanText(person.identitySource || "personnel-governance-mvp"),
-  };
-}
-
-function canonicalDirectoryDepartmentId(person = {}, departments = []) {
-  const rawId = String(person.departmentId || "").trim();
-  if (departments.some((department) => department.id === rawId)) return rawId;
-  const pathKey = normalizedDepartmentPath(person.departmentPath || person.department || person.departmentName);
-  const pathMatches = pathKey
-    ? departments.filter((department) => normalizedDepartmentPath(department.label) === pathKey)
-    : [];
-  if (pathMatches.length === 1) return pathMatches[0].id;
-  const idMatches = rawId
-    ? departments.filter((department) => department.directoryId === rawId || department.id.split("/").includes(rawId))
-    : [];
-  return idMatches.length === 1 ? idMatches[0].id : "";
-}
-
-function normalizedDepartmentPath(value) {
-  return String(value || "")
-    .split(/[\/／>＞]+/)
-    .map((part) => part.replace(/\s+/g, "").trim().toLowerCase())
-    .filter(Boolean)
-    .join("/");
-}
-
-async function postFortressJson(url, payload) {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const body = await response.json().catch(() => ({}));
-  const status = body.Status || {};
-  if (!response.ok || String(status.Code ?? 0) !== "0") {
-    const code = status.Code ?? response.status;
-    const message = status.Message || response.statusText || "unknown error";
-    throw new Error(`Fortress request failed (${code}): ${message}`);
-  }
-  return body;
-}
-
-function mapFortressUserToSession(ticketIdentity, member) {
-  const mainDepartment = (member.DepartmentRef || []).find((department) => department.IsMain) || member.DepartmentRef?.[0];
-  const departmentName = mainDepartment?.Name || "";
-  const departmentId = mainDepartment?.ID || "";
-  const employee = findDemoEmployeeForFortressMember(member);
-  const governanceFields = sessionGovernanceFields(employee);
-  const adminResolution = resolveFortressAdminMember(member, ticketIdentity);
-  const isAdmin = adminResolution.isAdmin;
-
-  const baseSession = {
-    email: member.Mail || "",
-    employeeId:
-      member.FeishuUserID ||
-      member.FeishuUnionID ||
-      member.EmployeeNo ||
-      ticketIdentity.NickName ||
-      ticketIdentity.Username,
-    name: member.FullName || member.NickName || ticketIdentity.NickName || "企业用户",
-    role: isAdmin ? "admin" : member.Position || employee?.role || "企业用户",
-    title: member.Position || employee?.role || "企业用户",
-    permissions: permissionsForRole(isAdmin ? "admin" : ""),
-    departmentId: departmentId || employee?.departmentId || null,
-    department: departmentName || employee?.department || "未映射部门",
-    departmentPath: departmentName || (employee ? departmentPath(employee.departmentId).join(" / ") : ""),
-    governanceRole: isAdmin ? "平台管理员" : governanceFields.governanceRole,
-    managedDepartmentIds: isAdmin ? ["*"] : governanceFields.managedDepartmentIds,
-    reviewDepartmentIds: isAdmin ? ["*"] : governanceFields.reviewDepartmentIds,
-    identitySource: "fortress-sso-v3",
-    feishuUserId: member.FeishuUserID || "",
-    feishuUnionId: member.FeishuUnionID || "",
-    employeeNo: member.EmployeeNo || "",
-    nickName: member.NickName || ticketIdentity.NickName || "",
-    userIdType: member.FeishuUserID ? "feishuID" : FORTRESS_TICKET_USER_ID_TYPE,
-    adminResolution,
-    signedInAt: new Date().toISOString(),
-  };
-  const session = applyPersonnelGovernanceAuthorization(
-    baseSession,
-    personnelGovernanceStore.resolveAuthorizationAssignment(baseSession),
-  );
-  return {
-    accountProjection: projectFortressAccountStatus(member),
-    session,
-  };
-}
-
-function mapDemoAccountToSession(account) {
-  const employee = personnel.find((item) => item.email === account.email);
-  const departmentId = employee?.departmentId || null;
-  const governanceFields = sessionGovernanceFields(employee);
-  const baseSession = {
-    email: account.email,
-    employeeId: employee?.id || account.email,
-    name: employee?.name || account.name,
-    role: account.role,
-    permissions: permissionsForRole(account.role),
-    departmentId,
-    department: employee?.department || account.department,
-    departmentPath: departmentId ? departmentPath(departmentId).join(" / ") : "",
-    governanceRole: governanceFields.governanceRole,
-    managedDepartmentIds: governanceFields.managedDepartmentIds,
-    reviewDepartmentIds: governanceFields.reviewDepartmentIds,
-    identitySource: employee?.identitySource || "demo-account",
-    signedInAt: new Date().toISOString(),
-  };
-  const session = applyPersonnelGovernanceAuthorization(
-    baseSession,
-    personnelGovernanceStore.resolveAuthorizationAssignment(baseSession),
-  );
-  return {
-    accountProjection: activeDemoAccountProjection(),
-    session,
-  };
-}
-
-function sessionGovernanceFields(employee) {
-  const rule = employee
-    ? departmentGovernance.find((item) => item.ownerUserId === employee.id || (item.adminUserIds || []).includes(employee.id))
-    : null;
-  return {
-    governanceRole: employee?.governanceRole || "",
-    managedDepartmentIds: employee?.managedDepartmentIds?.length
-      ? employee.managedDepartmentIds
-      : rule?.editableDepartmentIds || [],
-    reviewDepartmentIds: employee?.reviewDepartmentIds?.length
-      ? employee.reviewDepartmentIds
-      : rule?.reviewDepartmentIds || [],
-  };
-}
-
-function isFortressAdminMember(member, ticketIdentity) {
-  return resolveFortressAdminMember(member, ticketIdentity).isAdmin;
-}
-
-function resolveFortressAdminMember(member, ticketIdentity) {
-  const fields = [
-    ["feishuUserId", member.FeishuUserID, ADMIN_FEISHU_USER_IDS],
-    ["employeeNo", member.EmployeeNo, ADMIN_EMPLOYEE_NOS],
-    ["nickName", member.NickName || ticketIdentity.NickName || ticketIdentity.Username, ADMIN_NICK_NAMES],
-    ["fullName", member.FullName, ADMIN_FULL_NAMES],
-    ["email", member.Mail, ADMIN_EMAILS],
-  ];
-  const matchedField = fields.find(([, value, allowlist]) => {
-    const normalizedValue = normalizeAdminMatchValue(value);
-    return normalizedValue && allowlist.includes(normalizedValue);
-  })?.[0] || "";
-
-  return {
-    isAdmin: Boolean(matchedField),
-    matchedField,
-    checkedFields: fields.map(([field]) => field),
-  };
-}
-
-function normalizeAdminMatchValue(value) {
-  return (
-    String(value || "")
-      .trim()
-      .replace(/\s+/g, "")
-      .toLowerCase()
-  );
 }
 
 function deriveScheduleTaskDefinitionKey(purpose) {
@@ -3220,83 +2980,6 @@ function resolveTriggerReviewProviderLease(employee) {
   });
 }
 
-function currentTriggerReviewWritebackAuthorization({ authorizationDigest, triggerEvent,
-  writebackBinding }) {
-  const snapshot = triggerEvent.executionSnapshot;
-  const currentBinding = triggerBindingRegistry.get(snapshot.bindingId);
-  const resolvedBinding = currentBinding && triggerBindingRegistry.resolve({
-    bindingId: snapshot.bindingId,
-    eventType: triggerEvent.event.eventType,
-    sourceAdapterId: snapshot.sourceAdapterId,
-    sourceSystemId: snapshot.sourceSystemId,
-  });
-  const currentDefinition = triggerTaskDefinitionRegistry.resolve({
-    taskDefinitionId: snapshot.taskDefinitionId,
-    taskDefinitionVersion: snapshot.taskDefinitionVersion,
-    handlerVersion: snapshot.handlerVersion,
-  });
-  const currentWriteback = triggerWritebackBindingRegistry.resolve({
-    sourceObjectApiName: triggerEvent.event.subject.objectApiName,
-    sourceSystemId: snapshot.sourceSystemId,
-    taskDefinitionId: snapshot.taskDefinitionId,
-  });
-  const currentEmployee = currentDigitalEmployees()
-    .find((employee) => employee.id === snapshot.targetEmployeeId);
-  const allowed = Boolean(resolvedBinding && currentDefinition && currentWriteback && currentEmployee &&
-    resolvedBinding.bindingVersion === snapshot.bindingVersion &&
-    resolvedBinding.taskDefinitionId === snapshot.taskDefinitionId &&
-    resolvedBinding.targetEmployeeId === snapshot.targetEmployeeId &&
-    currentEmployee.version === snapshot.targetEmployeeVersion &&
-    ["在线", "试运行"].includes(String(currentEmployee.status || "").trim()) &&
-    currentDefinition.skillPolicyRef === snapshot.skillPolicyRef &&
-    currentDefinition.toolPolicyRef === snapshot.toolPolicyRef &&
-    currentDefinition.outputPolicyRef === snapshot.outputPolicyRef &&
-    currentDefinition.writebackPolicyRef === snapshot.writebackPolicyRef &&
-    triggerWritebackPolicyRef(currentWriteback) === snapshot.writebackPolicyRef &&
-    currentWriteback.writebackBindingId === writebackBinding.writebackBindingId &&
-    currentWriteback.bindingVersion === writebackBinding.bindingVersion &&
-    triggerReviewAuthorizationDigest({
-      triggerEvent,
-      writebackBinding: currentWriteback,
-    }) === authorizationDigest);
-  return {
-    status: allowed ? "allowed" : "denied",
-    authorizationDigest,
-    reasonCode: allowed ? null : "trigger_review_writeback_policy_changed",
-  };
-}
-
-function triggerReviewAuthorizationDigest({ triggerEvent, writebackBinding }) {
-  const snapshot = triggerEvent.executionSnapshot;
-  const payload = JSON.stringify([
-    "trigger-review-writeback-authorization.v1",
-    snapshot.bindingId,
-    snapshot.bindingVersion,
-    snapshot.taskDefinitionId,
-    snapshot.taskDefinitionVersion,
-    snapshot.handlerVersion,
-    snapshot.skillPolicyRef,
-    snapshot.toolPolicyRef,
-    snapshot.outputPolicyRef,
-    snapshot.writebackPolicyRef,
-    snapshot.targetEmployeeId,
-    snapshot.targetEmployeeVersion,
-    writebackBinding.writebackBindingId,
-    writebackBinding.bindingVersion,
-    writebackBinding.sourceSystemId,
-    writebackBinding.sourceObjectApiName,
-    writebackBinding.commentFieldApiName,
-    writebackBinding.receiptFieldApiName,
-    writebackBinding.maxCommentChars,
-    writebackBinding.triggerWorkflow,
-    writebackBinding.objectLockPolicy,
-    fxiaokeTriggerWritebackAdapter.adapterId,
-  ]);
-  return crypto.createHmac("sha256", deriveTriggerServerKey("writeback-authorization.v1"))
-    .update(payload)
-    .digest("hex");
-}
-
 function deriveScheduleServerKey(domain) {
   const rootKey = Buffer.from(process.env.SESSION_FOUNDATION_ENCRYPTION_KEY || "", "base64");
   if (rootKey.length !== 32) {
@@ -3366,19 +3049,6 @@ async function refreshExecutionRecoveryIdentity(locator = {}) {
   const person = personnel.find((item) => item.id === locator.subjectId || item.email === locator.subjectId);
   const account = demoAccounts.find((item) => item.email === (person?.email || locator.subjectId));
   return account ? mapDemoAccountToSession(account) : null;
-}
-
-function findDemoEmployeeForFortressMember(member) {
-  const mail = String(member.Mail || "").toLowerCase();
-  const employeeNo = String(member.EmployeeNo || "");
-  const nickName = String(member.NickName || "").toLowerCase();
-  return personnel.find((item) => {
-    return (
-      (mail && item.email.toLowerCase() === mail) ||
-      (employeeNo && item.id === employeeNo) ||
-      (nickName && item.email.toLowerCase().startsWith(`${nickName}@`))
-    );
-  });
 }
 
 function canResolveFortressPersonnel(session) {
@@ -3503,4 +3173,55 @@ function sendFeishuOAuthCallbackPage(res, status, message) {
     "X-Content-Type-Options": "nosniff",
   });
   res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>飞书用户授权</title><body style="font-family:system-ui;padding:40px;line-height:1.6"><h1>数字中心 · 飞书用户授权</h1><p>${safeMessage}</p></body></html>`);
+}
+
+
+function mapDemoAccountToSession(account) {
+  const employee = personnel.find((item) => item.email === account.email);
+  const departmentId = employee?.departmentId || null;
+  const governanceFields = sessionGovernanceFields(employee);
+  const baseSession = {
+    email: account.email,
+    employeeId: employee?.id || account.email,
+    name: employee?.name || account.name,
+    role: account.role,
+    permissions: permissionsForRole(account.role),
+    departmentId,
+    department: employee?.department || account.department,
+    departmentPath: departmentId ? departmentPath(departmentId).join(" / ") : "",
+    governanceRole: governanceFields.governanceRole,
+    managedDepartmentIds: governanceFields.managedDepartmentIds,
+    reviewDepartmentIds: governanceFields.reviewDepartmentIds,
+    identitySource: employee?.identitySource || "demo-account",
+    signedInAt: new Date().toISOString(),
+  };
+  const session = applyPersonnelGovernanceAuthorization(
+    baseSession,
+    personnelGovernanceStore.resolveAuthorizationAssignment(baseSession),
+  );
+  return {
+    accountProjection: activeDemoAccountProjection(),
+    session,
+  };
+}
+
+
+function sessionGovernanceFields(employee) {
+  const rule = employee
+    ? departmentGovernance.find((item) => item.ownerUserId === employee.id || (item.adminUserIds || []).includes(employee.id))
+    : null;
+  return {
+    governanceRole: employee?.governanceRole || "",
+    managedDepartmentIds: employee?.managedDepartmentIds?.length
+      ? employee.managedDepartmentIds
+      : rule?.editableDepartmentIds || [],
+    reviewDepartmentIds: employee?.reviewDepartmentIds?.length
+      ? employee.reviewDepartmentIds
+      : rule?.reviewDepartmentIds || [],
+  };
+}
+
+function refreshDemoSessionIdentity(session) {
+  const account = demoAccounts.find((item) => item.email === session.email);
+  return account ? mapDemoAccountToSession(account) : null;
 }

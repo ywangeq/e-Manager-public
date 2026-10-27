@@ -58,6 +58,17 @@ export function runtimeRecordedActivities(task = {}) {
   return projectDesktopTaskActivitySnapshot({ task }, { expectedTaskId: task.id })?.activities || [];
 }
 
+export function runtimeCompletedToolWarning(task = {}) {
+  if (task.status !== "completed") return null;
+  const count = runtimeRecordedActivities(task).filter(item => ["blocked", "failed", "rejected", "target_rejected"].includes(item.status)).length;
+  if (!count) return null;
+  return {
+    key: "completed_tool_warning", group: "success", tone: "warn",
+    statusLabel: "已完成（含工具异常）", resultLabel: "本轮已完成，操作结果需核对",
+    reason: `过程中有 ${count} 次工具或技能调用受阻或失败；本轮回复完成不代表业务操作成功，请查看结果后再决定是否重试。`,
+  };
+}
+
 export function runtimePostExecutionBlock(task = {}) {
   if (task.status !== "blocked") return null;
   const evidence = task.execution?.agentRuntime;

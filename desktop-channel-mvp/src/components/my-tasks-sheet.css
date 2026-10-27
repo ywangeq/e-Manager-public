@@ -265,7 +265,7 @@
 .personal-automations-panel > p,
 .personal-automations-panel > section > p { color: var(--muted); font-size: 11px; line-height: 1.6; }
 .personal-automations-panel > .my-task-lane { margin-top: 10px; }
-.personal-automations-panel > .my-task-lane.is-selected-automation { border-color: #40aa87; box-shadow: 0 0 0 2px #40aa8726; }
+.personal-automations-panel > .my-task-lane.is-selected-automation { border-color: var(--cyan,var(--cockpit-accent,var(--mint-dark))); box-shadow: 0 0 0 2px color-mix(in srgb,var(--cyan,var(--cockpit-accent,var(--mint-dark))) 15%,transparent); }
 .personal-automations-panel > .my-task-lane > p { margin: 8px 11px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .personal-automations-panel > .my-task-lane > header { gap: 8px; }
 .personal-automations-panel > .my-task-lane > header strong { min-width: 0; overflow-wrap: anywhere; }

@@ -45,7 +45,7 @@ export function createControlPlaneStore({
   }
 
   function readDesktopChannelAvailability() {
-    const store = readStore();
+    const store = readStore(true);
     return Object.values(store.desktopChannelAvailability || {})
       .map(sanitizeDesktopChannelAvailability)
       .sort((left, right) => left.employeeId.localeCompare(right.employeeId));
@@ -86,19 +86,37 @@ export function createControlPlaneStore({
   }
 
   function saveDesktopChannelAvailability(availability = {}) {
-    const store = readStore();
-    store.desktopChannelAvailability = store.desktopChannelAvailability || {};
-    const next = sanitizeDesktopChannelAvailability(availability);
-    if (!next.employeeId) return next;
-    const existing = sanitizeDesktopChannelAvailability(store.desktopChannelAvailability[next.employeeId] || {});
-    store.desktopChannelAvailability[next.employeeId] = sanitizeDesktopChannelAvailability({
-      ...existing,
-      ...next,
-      employeeId: next.employeeId,
-    });
+    const store = readStore(true);
+    const employeeId = normalizeId(availability.employeeId);
+    if (!employeeId || typeof availability.enabled !== "boolean") throw Error("desktop_channel_availability_invalid");
+    const previous = store.desktopChannelAvailability[employeeId] || {};
+    store.desktopChannelAvailability[employeeId] = {
+      ...previous,
+      employeeId,
+      enabled: availability.enabled,
+      updatedAt: cleanShortText(availability.updatedAt),
+      updatedBy: sanitizeActor(availability.updatedBy),
+    };
     store.updatedAt = new Date().toISOString();
     writeStore(store);
-    return store.desktopChannelAvailability[next.employeeId];
+    return sanitizeDesktopChannelAvailability(store.desktopChannelAvailability[employeeId]);
+  }
+
+  function saveLocalScheduleConfigScope({employeeId, localScheduleConfigScope, expectedRevision, updatedBy}) {
+    const store = readStore(true);
+    employeeId = normalizeId(employeeId);
+    if (!employeeId || !["self", "delegate"].includes(localScheduleConfigScope) ||
+      !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw Error("local_schedule_config_scope_invalid");
+    const previous = store.desktopChannelAvailability[employeeId] || {};
+    const current = sanitizeDesktopChannelAvailability({...previous, employeeId});
+    if (expectedRevision !== current.localScheduleConfigRevision) return {ok: false, conflict: true, current};
+    const next = {...previous, employeeId, localScheduleConfigScope,
+      localScheduleConfigRevision: expectedRevision + 1,
+      localScheduleConfigUpdatedAt: new Date().toISOString(), localScheduleConfigUpdatedBy: sanitizeActor(updatedBy)};
+    store.desktopChannelAvailability[employeeId] = next;
+    store.updatedAt = next.localScheduleConfigUpdatedAt;
+    writeStore(store);
+    return {ok: true, current: sanitizeDesktopChannelAvailability(next)};
   }
 
   function readQualityEvents() {
@@ -380,12 +398,13 @@ export function createControlPlaneStore({
     };
   }
 
-  function readStore() {
+  function readStore(strict = false) {
     try {
       if (!fs.existsSync(storePath)) return emptyStore();
       const data = JSON.parse(fs.readFileSync(storePath, "utf8"));
-      if (!data || typeof data !== "object") return emptyStore();
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("control_plane_store_invalid");
       return {
+        ...data,
         version: "control-plane-subsystems.v1",
         subsystems: data.subsystems && typeof data.subsystems === "object" ? data.subsystems : {},
         capabilityRequests: data.capabilityRequests && typeof data.capabilityRequests === "object" ? data.capabilityRequests : {},
@@ -401,6 +420,7 @@ export function createControlPlaneStore({
         updatedAt: data.updatedAt || "",
       };
     } catch (error) {
+      if (strict) throw Error("control_plane_store_unavailable");
       console.warn("[control-plane-store] Failed to read store:", redactError(error));
       return emptyStore();
     }
@@ -408,7 +428,11 @@ export function createControlPlaneStore({
 
   function writeStore(store) {
     fs.mkdirSync(path.dirname(storePath), { recursive: true });
-    fs.writeFileSync(storePath, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+    const temporary = `${storePath}.${process.pid}.next`;
+    try {
+      fs.writeFileSync(temporary, `${JSON.stringify(store, null, 2)}\n`, {encoding: "utf8", mode: 0o600});
+      fs.renameSync(temporary, storePath);
+    } finally { fs.rmSync(temporary, {force: true}); }
   }
 
   function emptyStore() {
@@ -475,6 +499,7 @@ export function createControlPlaneStore({
     registerSubsystem,
     saveCapabilityRequest,
     saveDesktopChannelAvailability,
+    saveLocalScheduleConfigScope,
     saveDigitalEmployeeAccessRequest,
     saveQualityEvent,
     saveSkillMountRequest,
@@ -549,7 +574,9 @@ function sanitizeDigitalEmployeeAccessRequest(request = {}) {
 function sanitizeDesktopChannelAvailability(availability = {}) {
   return {
     employeeId: normalizeId(availability.employeeId),
-    enabled: availability.enabled === true,
+    ...(typeof availability.enabled === "boolean" ? {enabled: availability.enabled} : {}),
+    localScheduleConfigScope: availability.localScheduleConfigScope === "delegate" ? "delegate" : "self",
+    localScheduleConfigRevision: Number.isSafeInteger(availability.localScheduleConfigRevision) && availability.localScheduleConfigRevision >= 0 ? availability.localScheduleConfigRevision : 0,
     updatedAt: cleanShortText(availability.updatedAt),
     updatedBy: sanitizeActor(availability.updatedBy),
   };

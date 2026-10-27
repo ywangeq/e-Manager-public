@@ -1,3 +1,4 @@
+import { isDeviceExecutionFailureCode } from "../../desktop-channel-mvp/shared/device-operation-failures.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { governedOpenApiToolCall } from "./openapi-contract.mjs";
 import {
@@ -15,7 +16,7 @@ const CONTEXT_FIELDS = ["taskId", "taskInputDigest", "actorDigest", "deviceSessi
 // credential, queue, replay or production capability is created here.
 export function createDeviceExecutionToolExecutor({ employee = {}, operations = [], context = null,
   authorizeToolCall = null, validateLiveContext = null, dispatchOperation = null,
-  idempotentEffectService = null, operationReceiptProjector = null, receiptContext = null } = {}) {
+  idempotentEffectService = null, operationReceiptProjector = null, receiptContext = null, platformToolIds = [] } = {}) {
   const bindings = employee.toolBindings || employee.tools || [];
   const registry = new Map();
   const names = new Set();
@@ -38,7 +39,7 @@ export function createDeviceExecutionToolExecutor({ employee = {}, operations = 
     const adapterDigest = deviceExecutionAdapterDigest(descriptor);
     const operation = freeze({ ...structuredClone(entry.operation), toolName: entry.name, contractDigest: adapterDigest,
       sideEffectFree: true, confirmationPolicy: "not_required", operationIdSource: "contract" });
-    if (bindings.some(binding => (binding.toolId || binding.id) === descriptor.toolId &&
+    if ((entry.platformBuiltin === true && platformToolIds.includes(descriptor.toolId)) || bindings.some(binding => (binding.toolId || binding.id) === descriptor.toolId &&
       binding.enabled === true && binding.credentialMode === descriptor.credentialMode))
       registry.set(entry.name, Object.freeze({ name: entry.name, descriptor, operation, adapterDigest }));
   }
@@ -114,7 +115,15 @@ export function createDeviceExecutionToolExecutor({ employee = {}, operations = 
         ...(data.ok === false ? {error:data.code} : {}) });
       privateResults.set(safe, freeze({ ...safe, data }));
       return safe;
-    } catch { return operation.risk !== "read_only" ? failure("external_effect_unknown","unknown") : failure(signal?.aborted ? "agent_turn_canceled" : "device_execution_failed", signal?.aborted ? "canceled" : "failed"); }
+    } catch (error) {
+      if (operation.risk !== "read_only") return failure("external_effect_unknown", "unknown");
+      if (signal?.aborted) return failure("agent_turn_canceled", "canceled");
+      if (["device_execution_timed_out", "device_execution_transport_closed"].includes(error?.message))
+        return failure("device_execution_result_unconfirmed", "unknown");
+      if (["device_execution_authority_changed", "device_execution_dispatch_authority_unavailable"].includes(error?.message))
+        return failure("device_execution_authority_changed", "blocked");
+      return failure(isDeviceExecutionFailureCode(error?.code) ? error.code : "device_execution_failed", "failed");
+    }
   }
   return Object.freeze({ execute,
     handledToolIds: () => [...new Set([...registry.values()].map(entry => entry.descriptor.toolId))],

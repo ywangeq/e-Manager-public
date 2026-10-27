@@ -1,3 +1,4 @@
+import { createAgentExecutionInputDelivery } from "./agent-execution-input-delivery.mjs";
 import { validateJsonValue } from "./openapi-contract.mjs";
 import { createAgentLoopContinuation } from "./agent-loop-continuation.mjs";
 import { normalizeAgentExecutionBudget } from "./agent-execution-budget.mjs";
@@ -86,10 +87,11 @@ function createResponsesAgentRunner({
 
   async function run({ candidateEvaluator = null, completionContract = null, lease = {}, onTextDelta = null,
     onToolActivity = () => {}, operationReceiptContext = null, persistRuntimeEvidence = true, prompt = {},
-    runtimeTask = null, signal = null, toolExecutor = null, toolParameterContinuation = null, executionBudget = null, executionContinuation = null, onExecutionContinuation = null, initialCompletedToolCall = null } = {}) {
+    runtimeTask = null, signal = null, toolExecutor = null, toolParameterContinuation = null, executionBudget = null, executionContinuation = null, onExecutionContinuation = null, executionInputSource = null, initialCompletedToolCall = null } = {}) {
     if (candidateEvaluator !== null && typeof candidateEvaluator !== "function") {
       throw runnerError("agent_completion_evaluator_invalid");
     }
+    if(executionInputSource && !onExecutionContinuation)throw runnerError("agent_execution_input_continuation_required");
     const budget = normalizeAgentExecutionBudget(executionBudget);
     const runLoopPolicy = budget ? { ...effectiveLoopPolicy, maxTotalTokens: Math.min(budget.maxTotalTokens, effectiveLoopPolicy.maxTotalTokens || Infinity) } : effectiveLoopPolicy;
     const normalizedCompletionContract = normalizeAgentCompletionContract(completionContract);
@@ -173,6 +175,11 @@ function createResponsesAgentRunner({
         modelRun = boundedAgentRunResult({ reason: initialStopReason,
           requestCount: runtimeEvidenceState.requestCount, toolCallCount: runtimeEvidenceState.toolCallCount,
           usage: runtimeEvidenceState.usage, toolCalls: restored?.toolCalls || [] });
+      } else if (runtimeTask?.toolEfficiencySource?.breaker?.status === "triggered") {
+        // Canonical stop evidence wins over an older continuation snapshot.
+        modelRun = boundedAgentRunResult({ reason: "agent_tool_loop_no_progress",
+          requestCount: runtimeEvidenceState.requestCount, toolCallCount: runtimeEvidenceState.toolCallCount,
+          usage: runtimeEvidenceState.usage, toolCalls: restored?.toolCalls || [] });
       } else if (restored?.terminalResult) {
         modelRun = structuredClone(restored.terminalResult);
       } else {
@@ -183,7 +190,7 @@ function createResponsesAgentRunner({
         modelRun = hasTools || hasCompletionBoundary || Boolean(budget) || Boolean(onExecutionContinuation)
           ? await runResponsesToolLoop({ candidateEvaluator, completionContract: normalizedCompletionContract,
             lease, onToolActivity, operationReceiptContext, prompt, runtimeEvidenceState, runtimeTask, runLoopPolicy, hasTurnBudget: Boolean(budget),
-            signal, startedAtMs, toolExecutor: toolExecutor || EMPTY_TOOL_EXECUTOR, toolParameterContinuation, restored, saveContinuation, durable: Boolean(onExecutionContinuation), initialCall })
+            signal, startedAtMs, toolExecutor: toolExecutor || EMPTY_TOOL_EXECUTOR, toolParameterContinuation, restored, executionInputSource, saveContinuation, durable: Boolean(onExecutionContinuation), initialCall })
           : await runStreamingResponse({ lease, onTextDelta, prompt, runtimeEvidenceState, runtimeTask, signal });
       }
     } catch (error) {
@@ -206,7 +213,7 @@ function createResponsesAgentRunner({
     if (finalStopReason === "agent_turn_canceled") {
       modelRun = boundedAgentRunResult({ reason: finalStopReason, ...modelRun.agentRuntime });
     }
-    if (lastContinuation) await saveContinuation({ ...lastContinuation, terminalResult: modelRun });
+    if (lastContinuation && modelRun.reason !== "agent_dependency_waiting") await saveContinuation({ ...lastContinuation, terminalResult: modelRun });
     return modelRun;
   }
 
@@ -295,7 +302,7 @@ function createResponsesAgentRunner({
 
   async function runResponsesToolLoop({ candidateEvaluator, completionContract, lease, onToolActivity,
     operationReceiptContext, prompt, runtimeEvidenceState, runtimeTask, signal, startedAtMs, toolExecutor,
-    toolParameterContinuation, runLoopPolicy, hasTurnBudget, restored, saveContinuation, durable, initialCall }) {
+    toolParameterContinuation, runLoopPolicy, hasTurnBudget, restored, executionInputSource, saveContinuation, durable, initialCall }) {
     let input = restored?.input || prompt.input.slice();
     let pendingCalls = restored?.pendingCalls || [];
     let nextCallIndex = restored?.nextCallIndex || 0;
@@ -330,10 +337,12 @@ function createResponsesAgentRunner({
       activity:initialCall.activity,executorRetryCount:initialCall.executorRetryCount,
       fingerprintKey:ephemeralEfficiencyKey,result:initialCall.result,toolCall:initialCall.toolCall,
     }).source;
+    let inputDelivery;
     const save = (extra = {}) => saveContinuation({ input, pendingCalls, nextCallIndex, callPrepared, providerPending, toolCalls,
       startedAtMs, requestCount: runtimeEvidenceState.requestCount, toolCallCount, usage: totalUsage,
       fileInputCount, visionInputCount, activitySnapshot: runtimeEvidenceState.activitySnapshot,
-      efficiencySource: ephemeralEfficiencySource, efficiencyKey: ephemeralEfficiencyKey.toString("hex"), ...extra });
+      efficiencySource: ephemeralEfficiencySource, efficiencyKey: ephemeralEfficiencyKey.toString("hex"), ...(inputDelivery ? {executionInputState:inputDelivery.state} : {}), ...extra });
+    inputDelivery=createAgentExecutionInputDelivery({source:executionInputSource,state:restored?.executionInputState,input,persist:()=>save()});
     await save();
     if ((restored || initialCall) && toolCalls.length) {
       const last = toolCalls.at(-1).result;
@@ -367,6 +376,7 @@ function createResponsesAgentRunner({
         });
       }
       if (nextCallIndex >= pendingCalls.length) {
+        await inputDelivery?.receive();
         pendingCalls = [];
         nextCallIndex = 0;
         const canonicalContent = completionToolsDisabled
@@ -432,6 +442,9 @@ function createResponsesAgentRunner({
           pendingCalls = calls;
           await save();
         }
+        const outputRecorded=Boolean(inputDelivery && !calls.length);
+        if(outputRecorded)input.push(...payload.output);
+        await inputDelivery?.processed();
         await persistRuntimeEvidence(runtimeEvidenceState, "model_response_received", runtimeTask);
         const reportedBudgetStop = hasTurnBudget ? agentStopReason({ isTaskCancellationRequested, loopPolicy: runLoopPolicy, now, runtimeTask, signal, startedAtMs, totalUsage }) : "";
         // An exact-limit final answer is valid, but no further Tool or request is.
@@ -447,6 +460,7 @@ function createResponsesAgentRunner({
             toolExecutor.completionEvidence?.() || [],
           );
           if (candidateEvaluation.status === "accepted" && !missingEvidence.length) {
+            if(inputDelivery && !(await inputDelivery.tryClose()))continue;
             const result = {
               text,
               ...(candidateEvaluation.value === undefined
@@ -488,7 +502,7 @@ function createResponsesAgentRunner({
           completionToolAllowlist = evidenceRequired
             ? completionToolPolicyForEvidence(toolExecutor, missingEvidence)
             : null;
-          input.push(...payload.output, {
+          input.push(...(outputRecorded ? [] : payload.output), {
             role: "user",
             content: completionFeedbackText(agentCompletionFeedback({
               code: evidenceRequired ? "required_evidence_missing" : candidateEvaluation.code,
@@ -630,6 +644,19 @@ function createResponsesAgentRunner({
         nextCallIndex += 1;
         callPrepared = false;
         await save();
+        // A dependency wait cannot defer an already recorded stop boundary.
+        if (activityExecution.efficiency?.analysis?.breakerTriggered === true) {
+          runtimeEvidenceState.blockedReason = "agent_tool_loop_no_progress";
+          await persistRuntimeEvidence(runtimeEvidenceState, "agent_tool_loop_no_progress", runtimeTask);
+          return boundedAgentRunResult({ reason: "agent_tool_loop_no_progress",
+            requestCount: runtimeEvidenceState.requestCount, toolCallCount, toolCalls,
+            usage: totalUsage, fileInputCount, visionInputCount });
+        }
+        if (result?.executionWait?.contractVersion === "agent-execution-wait.v1") {
+          if (!durable || !toolExecutor.supportsExecutionWait?.(call.name)) throw runnerError("agent_execution_wait_unsupported");
+          return { ...boundedAgentRunResult({ reason:"agent_dependency_waiting",requestCount:runtimeEvidenceState.requestCount,
+            toolCallCount,toolCalls,usage:totalUsage,fileInputCount,visionInputCount }), executionWait:result.executionWait };
+        }
         const terminalToolTurn = terminalToolTurnPresentation(result);
         if (terminalToolTurn) {
           return completedToolTurnResult({

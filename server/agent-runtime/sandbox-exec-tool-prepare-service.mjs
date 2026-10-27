@@ -45,6 +45,7 @@ function createSandboxExecToolPrepareService({
     let grant = null;
     let envelope = null;
     try {
+      if (context.authorizeSubmission && await context.authorizeSubmission() !== true) return safeResult("blocked", "sandbox_authorization_changed");
       grant = capabilityGrantService.issueGrant({
         maxOperations: 1,
         runtimeTask: context.runtimeTask,
@@ -76,6 +77,7 @@ function createSandboxExecToolPrepareService({
         session: context.session,
         taskOwnership: context.taskOwnership,
         workspaceInputDigest: context.workspaceInputDigest,
+        ...(context.authorizeSubmission ? { authorizeSubmission: context.authorizeSubmission } : {}),
       });
       if (result?.status !== "prepared") return safeResult("blocked", safeDispatchReason(result?.reason));
       const terminal = await dispatchService.awaitPreparedTerminal({
@@ -137,7 +139,9 @@ function safeTerminalResult(status) {
 function normalizePrepareInput(value = {}, profile) {
   exactObject(value, new Set([
     "commandText", "deviceSessionId", "runtimeTask", "session", "taskOwnership", "toolAuthorization", "workspaceInputDigest",
+    ...(Object.hasOwn(value, "authorizeSubmission") ? ["authorizeSubmission"] : []),
   ]));
+  if (Object.hasOwn(value, "authorizeSubmission") && typeof value.authorizeSubmission !== "function") throw new TypeError("sandbox submission guard invalid");
   const taskId = taskIdFor(value.runtimeTask);
   const deviceSessionId = String(value.deviceSessionId || "").trim().toLowerCase();
   if (!taskId || !DEVICE_SESSION_ID.test(deviceSessionId) || typeof value.commandText !== "string" ||
@@ -155,6 +159,7 @@ function normalizePrepareInput(value = {}, profile) {
     taskOwnership: value.taskOwnership,
     toolAuthorization: value.toolAuthorization,
     workspaceInputDigest: String(value.workspaceInputDigest).trim().toLowerCase(),
+    authorizeSubmission: value.authorizeSubmission || null,
   });
 }
 

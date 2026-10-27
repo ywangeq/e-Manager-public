@@ -50,6 +50,17 @@ function createDesktopSandboxMainDispatch({
     });
   }
 
+  // Only authenticated Center private-binding events call this method. No
+  // renderer/IPC/model input can supply a source task or a workspace path.
+  function bindAuthorizedTaskContinuation({ taskId, sourceTaskId, inputDigest, workspaceInputDigest } = {}) {
+    const actor = requiredActor(currentActorContext());
+    const currentTaskId = requiredToken(taskId, "task reference"), source = requiredToken(sourceTaskId, "source task reference");
+    if (currentTaskId === source || authorizedTasks.has(currentTaskId)) throw dispatchError("desktop_sandbox_task_input_binding_invalid");
+    authorizedTasks.set(currentTaskId, Object.freeze({ actorKey: actor.key, actorVersion: actor.version, files: Object.freeze([]), state: "ready",
+      sourceTaskId: source, inputDigest: requiredDigest(inputDigest, "task input digest"), workspaceInputDigest: requiredDigest(workspaceInputDigest, "workspace input digest") }));
+    return Object.freeze({ taskId: currentTaskId, status: "bound" });
+  }
+
   function createTrustedClaimClient({ centerOrigin = "" } = {}) {
     if (!supervisor?.executeTrustedRequest) throw dispatchError("desktop_sandbox_supervisor_unavailable");
     return createClaimClient({
@@ -61,7 +72,16 @@ function createDesktopSandboxMainDispatch({
       resolveWorkspaceRoot: ({ taskId = "", taskInputDigest = "", workspaceInputDigest = "" } = {}) =>
         resolveTrustedWorkspaceRoot({ taskId, taskInputDigest, workspaceInputDigest }),
       supervisor,
-      taskWorkspace,
+      taskWorkspace: {
+        ...taskWorkspace,
+        ensureTaskWorkspace: async input => {
+          const binding = currentBinding(input.taskId);
+          if (!binding.sourceTaskId) return taskWorkspace.ensureTaskWorkspace(input);
+          const summary = await taskWorkspace.readTaskWorkspaceSummary({ taskId: binding.sourceTaskId });
+          currentBinding(input.taskId);
+          return { ...summary, taskId: input.taskId };
+        },
+      },
     });
   }
 
@@ -112,8 +132,8 @@ function createDesktopSandboxMainDispatch({
 
   async function resolveTrustedWorkspaceRoot({ taskId = "", taskInputDigest = "", workspaceInputDigest = "" } = {}) {
     const safeTaskId = requiredToken(taskId, "task reference");
-    currentBinding(safeTaskId, taskInputDigest, workspaceInputDigest);
-    const root = await taskWorkspace.resolveTrustedTaskWorkspaceRoot({ taskId: safeTaskId });
+    const initial = currentBinding(safeTaskId, taskInputDigest, workspaceInputDigest);
+    const root = await taskWorkspace.resolveTrustedTaskWorkspaceRoot({ taskId: initial.sourceTaskId || safeTaskId });
     const current = currentBinding(safeTaskId, taskInputDigest, workspaceInputDigest);
     if (current.state === "materializing") {
       authorizedTasks.set(safeTaskId, Object.freeze({ ...current, files: Object.freeze([]), state: "ready" }));
@@ -136,7 +156,7 @@ function createDesktopSandboxMainDispatch({
     return binding;
   }
 
-  return Object.freeze({ bindAuthorizedTaskInput, cancelAndClear, claimAndExecute, createTrustedClaimClient, finishTask });
+  return Object.freeze({ bindAuthorizedTaskInput, bindAuthorizedTaskContinuation, cancelAndClear, claimAndExecute, createTrustedClaimClient, finishTask });
 }
 
 function waitForNextClaim(signal) {

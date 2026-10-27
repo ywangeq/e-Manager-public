@@ -24,23 +24,37 @@ function createRuntimeTaskExecutionInputResolver({ sessionRepository, resolveEmp
       const delegated = await resolveByTaskType(task);
       if (delegated !== null && delegated !== undefined) return delegated;
     }
-    requireCanonicalTextTask(task);
+    return readCanonicalTaskMessage({ task, sessionRepository, resolveEmployee });
+  }
 
-    let session;
-    let route;
-    try {
-      [session, route] = await Promise.all([
-        sessionRepository.readSession(task.sessionId),
-        sessionRepository.readVerifiedRoute(task.sessionId),
-      ]);
-    } catch {
-      throw resolverError("execution_task_input_session_unavailable");
-    }
-    if (!session) throw resolverError("execution_task_input_session_not_found");
-    if (!route) throw resolverError("execution_task_input_route_unavailable");
-    requireTaskRouteMatch(task, session, route);
+  return Object.freeze({
+    contractVersion: RUNTIME_TASK_EXECUTION_INPUT_RESOLVER_CONTRACT,
+    resolve,
+  });
+}
 
-    let employee;
+// Verified stored content is also readable for ownership transfers. Reading a
+// message grants no execution authority; resolve() separately checks the current
+// employee version for every executable task.
+async function readCanonicalTaskMessage({ task, sessionRepository, resolveEmployee = null }) {
+  requireCanonicalTextTask(task);
+
+  let session;
+  let route;
+  try {
+    [session, route] = await Promise.all([
+      sessionRepository.readSession(task.sessionId),
+      sessionRepository.readVerifiedRoute(task.sessionId),
+    ]);
+  } catch {
+    throw resolverError("execution_task_input_session_unavailable");
+  }
+  if (!session) throw resolverError("execution_task_input_session_not_found");
+  if (!route) throw resolverError("execution_task_input_route_unavailable");
+  requireTaskRouteMatch(task, session, route);
+
+  let employee;
+  if (resolveEmployee) {
     try {
       employee = await resolveEmployee(task.employeeId);
     } catch {
@@ -53,34 +67,24 @@ function createRuntimeTaskExecutionInputResolver({ sessionRepository, resolveEmp
       throw resolverError("execution_task_input_employee_version_changed");
     }
 
-    let transcript;
-    try {
-      transcript = await sessionRepository.readTranscript(task.sessionId);
-    } catch {
-      throw resolverError("execution_task_input_transcript_unavailable");
-    }
-    if (!Array.isArray(transcript)) throw resolverError("execution_task_input_transcript_unavailable");
-    const entry = transcript.find((candidate) => candidate?.entryId === task.executionInputRef.refId);
-    if (!entry) throw resolverError("execution_task_input_entry_not_found");
-    if (entry.contractVersion !== TRANSCRIPT_ENTRY_CONTRACT || entry.sessionId !== task.sessionId ||
-      entry.type !== "message" || entry.message?.role !== "user" ||
-      typeof entry.message.content !== "string" || !entry.message.content.trim()) {
-      throw resolverError("execution_task_input_entry_invalid");
-    }
-
-    return Object.freeze({
-      route,
-      session,
-      entry,
-      userText: entry.message.content,
-      employee,
-    });
   }
 
-  return Object.freeze({
-    contractVersion: RUNTIME_TASK_EXECUTION_INPUT_RESOLVER_CONTRACT,
-    resolve,
-  });
+  let transcript;
+  try {
+    transcript = await sessionRepository.readTranscript(task.sessionId);
+  } catch {
+    throw resolverError("execution_task_input_transcript_unavailable");
+  }
+  if (!Array.isArray(transcript)) throw resolverError("execution_task_input_transcript_unavailable");
+  const entry = transcript.find((candidate) => candidate?.entryId === task.executionInputRef.refId);
+  if (!entry) throw resolverError("execution_task_input_entry_not_found");
+  if (entry.contractVersion !== TRANSCRIPT_ENTRY_CONTRACT || entry.sessionId !== task.sessionId ||
+    entry.type !== "message" || entry.message?.role !== "user" ||
+    typeof entry.message.content !== "string" || !entry.message.content.trim()) {
+    throw resolverError("execution_task_input_entry_invalid");
+  }
+
+  return Object.freeze({ route, session, entry, userText: entry.message.content, ...(employee ? { employee } : {}) });
 }
 
 function requireCanonicalTextTask(task) {
@@ -133,4 +137,5 @@ function resolverError(code) {
 export {
   RUNTIME_TASK_EXECUTION_INPUT_RESOLVER_CONTRACT,
   createRuntimeTaskExecutionInputResolver,
+  readCanonicalTaskMessage,
 };

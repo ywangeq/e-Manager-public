@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, CircleStop, ClipboardList, Cpu, Eye, MessageSquare, RefreshCw, Search, ShieldCheck, ThumbsUp, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { RUNTIME_EVIDENCE_NOT_PROJECTED, runtimeModelEvidenceCopy, runtimeRecordedActivities, runtimePostExecutionBlock, runtimeActivityStatusLabel, sortRuntimeTasksLatestFirst } from "../../lib/runtimeTasks";
+import { RUNTIME_EVIDENCE_NOT_PROJECTED, runtimeModelEvidenceCopy, runtimeRecordedActivities, runtimePostExecutionBlock, runtimeCompletedToolWarning, runtimeActivityStatusLabel, sortRuntimeTasksLatestFirst } from "../../lib/runtimeTasks";
 import { useEmployeeRuntimeTasks } from "./EmployeeRuntimeTasksContext";
 
 const statusFilters = [
@@ -654,7 +654,7 @@ function normalizeTaskRow(task = {}) {
     correlationId: task.correlationId || "",
     status: task.status || "received",
     canCancel: ["queued", "received", "running", "retrying", "pending_file_intake", "pending_remote_resource", "pending_invocation_check"].includes(task.status),
-    statusLabel: task.statusLabel || outcome.statusLabel,
+    statusLabel: outcome.key === "completed_tool_warning" ? outcome.statusLabel : task.statusLabel || outcome.statusLabel,
     statusGroup: outcome.group,
     tone: outcome.tone,
     sourceKey: source.key,
@@ -664,7 +664,7 @@ function normalizeTaskRow(task = {}) {
     businessReferenceSource,
     businessReferenceValue,
     resultLabel: outcome.resultLabel,
-    resultReason: runtimeEvidence.primarySummary || outcome.reason,
+    resultReason: outcome.key === "completed_tool_warning" ? outcome.reason : runtimeEvidence.primarySummary || outcome.reason,
     feedbackLabel: feedback.label,
     feedbackTone: feedback.tone || "muted",
     feedbackActionLabel: feedback.actionLabel,
@@ -731,6 +731,8 @@ function taskMonitorMetrics(tasks, page = null) {
 }
 
 function taskOutcome(task = {}) {
+  const completedToolWarning = runtimeCompletedToolWarning(task);
+  if (completedToolWarning) return completedToolWarning;
   const postExecutionBlock = runtimePostExecutionBlock(task);
   if (postExecutionBlock) return postExecutionBlock;
   const status = String(task.status || "received");
@@ -1091,7 +1093,7 @@ function taskTimeline(task, outcome, source, feedback, runtimeEvidence) {
 }
 
 function closureLabel(outcomeKey) {
-  if (outcomeKey === "success") return "待用户确认 / 可归档";
+  if (["success", "completed_tool_warning"].includes(outcomeKey)) return "待用户确认 / 可归档";
   if (outcomeKey === "failed") return "建议转 badcase";
   if (outcomeKey === "not_executed") return "等待补充或归档";
   return "系统继续处理";

@@ -38,7 +38,8 @@ function createDesktopSandboxDispatchService({
   const preparedClaims = new Map();
   const terminalWaiters = new Map();
 
-  function prepare({ deviceSessionId = "", operation = null, runtimeTask = null, session = null, taskOwnership = null, workspaceInputDigest = "" } = {}) {
+  function prepare({ deviceSessionId = "", operation = null, runtimeTask = null, session = null, taskOwnership = null, workspaceInputDigest = "", authorizeSubmission = null } = {}) {
+    if (authorizeSubmission !== null && typeof authorizeSubmission !== "function") return safeResult("blocked");
     let context;
     try {
       context = prepareContext({ deviceSessionId, operation, runtimeTask, session, taskOwnership, workspaceInputDigest });
@@ -86,6 +87,7 @@ function createDesktopSandboxDispatchService({
     privateBindings.set(attempt.attemptId, Object.freeze({
       commandEnvelopeRef: context.operation.commandEnvelopeRef,
       operation: Object.freeze({ ...context.operation }),
+      authorizeSubmission,
     }));
     const claimKey = claimWaitKey({ deviceSessionId: context.deviceSessionId, taskId: context.taskIdentity.taskId });
     preparedClaims.set(claimKey, Object.freeze({ attempt, context }));
@@ -113,7 +115,7 @@ function createDesktopSandboxDispatchService({
     });
   }
 
-  function claim({ attemptId = "", deviceSessionId = "", runtimeTask = null, session = null, taskOwnership = null } = {}) {
+  function claim({ attemptId = "", deviceSessionId = "", runtimeTask = null, session = null, taskOwnership = null, submissionAuthorization = null } = {}) {
     let context;
     try {
       context = readContext({ attemptId, deviceSessionId, runtimeTask, session, taskOwnership });
@@ -125,6 +127,13 @@ function createDesktopSandboxDispatchService({
     if (!binding || binding.commandEnvelopeRef !== binding.operation.commandEnvelopeRef ||
       operationDigest(binding.operation) !== context.attempt.operationDigest) {
       reconcileUnknown(context);
+      return safeResult("blocked");
+    }
+    // A queued guarded operation can be submitted only after the private
+    // current-authority callback. JSON/client fields cannot forge this proof.
+    if (binding.authorizeSubmission && (submissionAuthorization !== binding ||
+      authorizedDecision(executionBoundary, { ...context, operation: binding.operation })?.status !== "authorized")) {
+      cancelContext(context);
       return safeResult("blocked");
     }
     let running;
@@ -370,11 +379,18 @@ function createDesktopSandboxDispatchService({
     waiter.resolve(takePreparedClaim(key));
   }
 
-  function takePreparedClaim(key) {
+  async function takePreparedClaim(key) {
     const prepared = preparedClaims.get(key);
     if (!prepared) return null;
     preparedClaims.delete(key);
     const { attempt, context } = prepared;
+    const binding = privateBindings.get(attempt.attemptId);
+    if (binding?.authorizeSubmission) {
+      let allowed = false;
+      try { allowed = await binding.authorizeSubmission() === true; } catch {}
+      if (!allowed) { cancel({ attemptId: attempt.attemptId, deviceSessionId: context.deviceSessionId,
+        runtimeTask: context.runtimeTask, session: context.session, taskOwnership: context.taskOwnership }); return null; }
+    }
     let privateClaim = null;
     try {
       privateClaim = claim({
@@ -383,6 +399,7 @@ function createDesktopSandboxDispatchService({
         runtimeTask: context.runtimeTask,
         session: context.session,
         taskOwnership: context.taskOwnership,
+        submissionAuthorization: binding,
       });
     } catch {}
     const metadata = privateClaim?.attemptId === attempt.attemptId ? Object.freeze({

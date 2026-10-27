@@ -46,6 +46,14 @@ export function createDesktopGroupStudioService({ desktopFetch, isExpectedActor,
     return data;
   }
   return Object.freeze({
+    interactions: input=>{
+      if(!RUN_ID.test(String(input.taskId||"")))throw serviceError("desktop_group_task_id_invalid");
+      return request(`/api/group-studio/tasks/${encodeURIComponent(input.taskId)}/interactions`,{...input,method:input.body?"POST":"GET",body:input.body});
+    },
+    question: input=>{
+      if(!RUN_ID.test(String(input.questionId||"")))throw serviceError("desktop_group_question_id_invalid");
+      return request(`/api/group-studio/questions/${encodeURIComponent(input.questionId)}`,{...input,method:"GET",body:undefined});
+    },
     renameGoal: (input = {}) => {
       if (!RUN_ID.test(String(input.goalId || ""))) throw serviceError("desktop_group_goal_id_invalid");
       return request(`/api/group-studio/goals/${encodeURIComponent(input.goalId)}/title`, { ...input, method: "PATCH", body: { title: input.title, expectedDisplayRevision: input.expectedDisplayRevision } });
@@ -140,6 +148,8 @@ export function registerDesktopGroupStudioIpc({ ipcMain, assertSender, service, 
   invoke("desktop:group-display-history", (input, actor) => service.displayHistory({ ...input, ...actor }));
   invoke("desktop:group-revision-draft", (input, actor) => service.revisionDraft({ ...input, ...actor }));
   invoke("desktop:group-projection", (input, actor) => service.projection({ ...input, ...actor }));
+  invoke("desktop:group-interactions", (input,actor)=>service.interactions({...input,...actor}));
+  invoke("desktop:group-question", (input,actor)=>service.question({...input,...actor}));
   invoke("desktop:group-message", (input, actor) => service.message({ ...input, ...actor }));
   invoke("desktop:group-planning-cancel", (input, actor) => service.cancelPlanning({ ...input, ...actor }));
   invoke("desktop:group-goal", (input, actor) => service.goal({ ...input, ...actor }));

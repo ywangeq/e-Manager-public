@@ -97,6 +97,9 @@ export default function WorkerEditForm({
             <label>
               <span>Provider</span>
               <select aria-label="Provider" value={draft.provider} onChange={(event) => onChangeProvider(event.target.value)}>
+                {draft.provider && !providerOptions.includes(draft.provider) ? (
+                  <option value={draft.provider} disabled>{providerLabel(draft.provider)}（当前不可用）</option>
+                ) : null}
                 {providerOptions.map((provider) => (
                   <option key={provider} value={provider}>{providerLabel(provider)}</option>
                 ))}
@@ -126,6 +129,9 @@ export default function WorkerEditForm({
                 onChange={(event) => onDraftChange({ preferredProviderRouteId: event.target.value })}
               >
                 <option value="">按服务端可用性分配</option>
+                {draft.preferredProviderRouteId && !providerRouteOptions.some((route) => route.id === draft.preferredProviderRouteId) ? (
+                  <option value={draft.preferredProviderRouteId} disabled>当前路由不可用（{draft.preferredProviderRouteId}）</option>
+                ) : null}
                 {providerRouteOptions.map((route) => (
                   <option key={route.id} value={route.id}>{providerRouteLabel(route)}</option>
                 ))}

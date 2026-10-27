@@ -158,6 +158,27 @@ export default function DigitalEmployeesView({
     return data;
   }
 
+  async function updateSchedulePermission(employeeId, localScheduleConfigScope, expectedRevision) {
+    let response;
+    try {
+      response = await fetch(`/api/digital-employees/${encodeURIComponent(employeeId)}/local-schedule-config-scope`, {
+        method: "PUT", credentials: "include", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({localScheduleConfigScope, expectedRevision}),
+      });
+    } catch {
+      await Promise.resolve(onCatalogChange?.()).catch(() => {});
+      throw new Error("保存结果尚未确认，已尝试刷新；请核对当前值后再操作。");
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok !== true) {
+      if (response.status === 409) await Promise.resolve(onCatalogChange?.()).catch(() => {});
+      throw new Error(data.message || "定时权限保存失败，请重试。");
+    }
+    try { await onCatalogChange?.(); }
+    catch { throw new Error("已保存，目录刷新失败，请刷新确认当前值。"); }
+    return data;
+  }
+
   async function updateDesktopAvailability(employeeId, enabled) {
     const response = await fetch(`/api/digital-employees/${encodeURIComponent(employeeId)}/desktop-availability`, {
       method: "PUT",
@@ -257,6 +278,7 @@ export default function DigitalEmployeesView({
         session={session}
         onFeishuApplicationChange={updateFeishuApplication}
         onDesktopAvailabilityChange={updateDesktopAvailability}
+        onSchedulePermissionChange={typeof onCatalogChange === "function" ? updateSchedulePermission : null}
         onOpenAccessReview={canReviewAccessRequests ? () => setListView("accessReview") : null}
         pendingAccessRequestCount={pendingAccessRequestCount}
         filters={employeeTableFilters}

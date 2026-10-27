@@ -46,6 +46,28 @@ export function cockpitInteractionItems(interactions = [], now = Date.now()) {
       action:item.kind === "confirmation" ? "审核操作" : "回答问题",reason:item.kind === "confirmation" ? "本次操作等待你的确认" : item.requestKind === "clarification" ? "员工需要你补充信息" : "请补充业务参数"}));
 }
 
+// Display-only grouping: original per-request references remain untouched.
+export function cockpitGroupInteractionItems(interactions = [], goals = []) {
+  const groups = new Map(), rows = [], seen = new Set();
+  for (const row of cockpitInteractionItems(interactions)) {
+    const item = row.item;
+    if (!item.goalId || !item.runId || !item.taskId) { rows.push(row); continue; }
+    const requestKey = JSON.stringify([item.goalId,item.runId,item.taskId,item.employeeId,item.kind,item.id]);
+    if (seen.has(requestKey)) continue;
+    seen.add(requestKey);
+    let entry = groups.get(item.goalId);
+    if (!entry) {
+      const goal = goals.find(goal => goal.goalId === item.goalId);
+      entry = {key:`group-interactions:${item.goalId}`,kind:"group_interactions",status:"draft",
+        title:goal?.title || "Group 待办",item:{goalId:item.goalId,requests:[],createdAt:null},action:"展开处理"};
+      groups.set(item.goalId,entry); rows.push(entry);
+    }
+    entry.item.requests.push(row);
+    if (Number.isFinite(Date.parse(item.createdAt)) && (!entry.item.createdAt || Date.parse(item.createdAt) > Date.parse(entry.item.createdAt))) entry.item.createdAt=item.createdAt;
+  }
+  return rows;
+}
+
 export function cockpitDeliveryItems({ notifications = [], automations = [], tasks = [] } = {}) {
   const rules = new Map(automations.map(rule => [rule.automationId, rule]));
   const seen = new Set();
@@ -71,7 +93,7 @@ export function cockpitAttention({ tasks = [], goals = [], automations = [], int
   };
   const groupTaskIds = new Set(cockpitGroupSteps(goals).map(({step}) => step.taskId).filter(Boolean));
   return [
-    ...cockpitInteractionItems(interactions),
+    ...cockpitGroupInteractionItems(interactions, goals),
     ...cockpitDeliveryItems({ notifications, automations, tasks }),
     ...goals.filter((goal) => groupActions[cockpitGoalStatus(goal)]).map((goal) => {
       const [action, reason] = groupActions[cockpitGoalStatus(goal)];
@@ -88,7 +110,7 @@ export function cockpitWorkItems({ tasks = [], goals = [], automations = [], int
   const deliveries = cockpitDeliveryItems({ notifications, automations, tasks });
   const deliveryTaskIds = new Set(deliveries.map(row => row.item.id));
   return [
-    ...cockpitInteractionItems(interactions),
+    ...cockpitGroupInteractionItems(interactions, goals),
     ...deliveries,
     ...automations.filter((item) => item.state === "attention_required").map((item) => ({ key: `automation:${item.automationId}`, kind: "automation", item, title: "定时任务需要关注", status: "attention_required" })),
     ...goals.map((goal) => ({ key: `goal:${goal.goalId}`, kind: "goal", item: goal, title: goal.title || "Group 目标", status: cockpitGoalStatus(goal) })),
@@ -96,14 +118,16 @@ export function cockpitWorkItems({ tasks = [], goals = [], automations = [], int
   ];
 }
 
-export function cockpitFilterItems(items, filter, query = "") {
+export function cockpitFilterItems(items, filter, query = "", employees = []) {
   const search = query.trim().toLocaleLowerCase();
   return items.filter((row) => {
     const matches = filter === "all" || (filter === "recent" ? ["completed", "accepted", "canceled", "failed", "timeout", "timed_out", "lost", "rejected"].includes(row.status)
       : filter === "queued" ? ["queued", "pending"].includes(row.status)
       : filter === "attention" ? row.kind === "delivery" || cockpitNeedsAttention(row.status)
       : isDesktopMyTaskActiveStatus(row.status) || ["planning", "starting"].includes(row.status));
-    return matches && (!search || `${row.title} ${row.item.employeeName || ""}`.toLocaleLowerCase().includes(search));
+    const searchable = [row.title,row.item.employeeName,...(row.item.requests || []).flatMap(request => [request.title,request.item.employeeId,
+      employees.find(employee => employee.id === request.item.employeeId)?.name,request.item.stepId])].join(" ").toLocaleLowerCase();
+    return matches && (!search || searchable.includes(search));
   });
 }
 
@@ -113,7 +137,7 @@ export function cockpitLoadedWorkItems(myTasks = {}, sources = {}) {
     tasks: myTasks.phase === "error" ? [] : myTasks.page?.tasks || [],
     goals: sources.goalPhase === "ready" ? sources.goals : [],
     automations: sources.automationPhase === "ready" ? sources.automations : [],
-    interactions: sources.interactionPhase === "ready" ? sources.interactions : [],
+    interactions: ["ready", "partial"].includes(sources.interactionPhase) ? sources.interactions : [],
     notifications: sources.automationPhase === "ready" ? sources.notifications : [],
   }).sort((a, b) => (Date.parse(cockpitRecordTime(b)?.value) || 0) - (Date.parse(cockpitRecordTime(a)?.value) || 0));
 }

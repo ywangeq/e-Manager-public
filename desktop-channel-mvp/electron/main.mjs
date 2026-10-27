@@ -1,22 +1,34 @@
 import { localCenterUrl } from "../shared/local-center.mjs";
+import { normalizeDeviceExecutionNotice } from "../shared/device-operation-failures.mjs";
+import { classifyCenterSessionIdentity } from "./center-session-identity.mjs";
+import { safeDeviceReadDiagnostic } from "../shared/device-read-diagnostics.mjs";
+import { createFeishuCenterIdentityReader } from "./feishu-center-identity.mjs";
+import { createFeishuScopedAuthorizationAdapter } from "./feishu-scoped-authorization-adapter.mjs";
+import { FEISHU_SCOPED_AUTHORIZATION_TOOL_ID } from "../shared/feishu-scoped-authorization.mjs";
+import { FEISHU_AUTHORIZATION_TOOL_ID } from "../shared/feishu-authorization-operation.mjs";
+import { createLocalPersonalAutomationAdapterV2 } from './local-personal-automation-adapter-v2.mjs';
+import { createLocalPersonalAutomationStore } from "./local-personal-automation-store.mjs";
+import { createLocalPersonalAutomationClock } from "./local-personal-automation-clock.mjs";
+import { createLocalPersonalAutomationAdapter } from "./local-personal-automation-adapter.mjs";
+import { createLocalPersonalAutomationMigration } from "./local-personal-automation-migration.mjs";
 import { createAsyncSafeStorageEncryption } from "./async-safe-storage.mjs";
 import { createTaskDisplayCache, TASK_DISPLAY_CACHE_FILE_VERSION } from "./task-display-cache.mjs";
 import { awaitAbortableOperation } from "../shared/abortable-operation.mjs";
 import { registerLocalCalendarIpc } from "./local-calendar-ipc.mjs";
 import { createLocalCalendarService } from "./local-calendar-service.mjs";
-import { createLocalPersonalAutomationDispatcher } from "./local-personal-automation-dispatcher.mjs";
 import { createPersonalAutomationWorkspace } from "./personal-automation-workspace.mjs";
 import { createFeishuCalendarCache } from "./feishu-calendar-cache.mjs";
 import { validFeishuCalendarUrl } from "../shared/calendar-cache-contract.mjs";
 import { createFeishuCalendarProjection } from "./feishu-calendar-projection.mjs";
-import { createManagedCliExecutionAdapter, officialCliFailureCode } from "./managed-cli-execution-adapter.mjs";
+import { createManagedCliExecutionAdapter, createManagedCliReadAdapter, officialCliFailureCode } from "./managed-cli-execution-adapter.mjs";
 import { createDesktopConfirmationOutbox, CONFIRMATION_DELIVERY_MESSAGE } from "./desktop-confirmation-outbox.mjs";
 import { deliverToolConfirmation, readConfirmationDeliveryResponse } from "./desktop-confirmation-delivery.mjs";
 import { registerDesktopPersonalAutomationsIpc } from "./desktop-personal-automations.mjs";
+import { registerDesktopTaskAuthorizationIpc } from "./desktop-task-authorization.mjs";
 import { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, net, powerMonitor, safeStorage, screen, session, shell } from "electron";
 import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,6 +146,7 @@ let mainWindow = null;
 let cockpitWindow = null;
 let loginWindow = null;
 let loginStatusTimer = null;
+let loginCompletionPromise = null;
 let dataflowLoginWindow = null;
 let dataflowLoginStatusTimer = null;
 let dataflowLoginController = null;
@@ -148,6 +161,8 @@ let releaseUpdateSignalClient = null;
 let desktopPresenceClient = null;
 let localCalendarService = null;
 let localPersonalAutomationDispatcher = null;
+let localPersonalAutomationStore = null;
+let migrateLocalPersonalAutomations = null;
 let localCalendarLoading = null;
 let desktopDeviceTools = null;
 const deviceReadDiagnostics = [];
@@ -238,33 +253,35 @@ const managedLarkCli = createManagedLarkCli({resourcesPath:() => process.resourc
   centerOrigin:() => serverUrl,actorContext:() => ({key:activeActorKey,version:activeActorContextVersion}),isExpectedActor:isExpectedDesktopActor});
 const managedLarkAuthorizationResources = createManagedLarkAuthorizationResources({cli:managedLarkCli});
 const feishuCliConnection = createDesktopFeishuCliConnection({
+  persistentAssociation: GROUP_STUDIO,
   run:async (args,options) => {const result=await managedLarkCli.run(args,options);const code=officialCliFailureCode(result);if(code)throw Object.assign(new Error(code),{code});return result.value;},
-  onCredentialChange:() => managedLarkCli.clearBusiness(),
-  onDisconnect: async actor => {await managedLarkCli.run(["auth","logout","--json"]).catch(() => {});feishuCalendarCache.removeActor({center:serverUrl,actorKey:actor.key});},
+  onCredentialChange:() => { managedLarkCli.clearBusiness(); if (GROUP_STUDIO) queueMicrotask(notifySubsystemConnectionsChanged); },
+  onDisconnect: async actor => {
+    recordDeviceReadDiagnostic({stage:"credential_logout",code:"feishu_disconnect_started"});
+    try {
+      const result=await managedLarkCli.run(["auth","logout","--json"]);
+      recordDeviceReadDiagnostic({stage:"credential_logout",code: result?.failed===false && result.value?.ok===true && result.value.loggedOut===true ? "feishu_disconnect_completed"
+        : result?.failed===false && result.value?.ok===true && result.value.loggedOut===false && ["not_configured","not_logged_in"].includes(result.value.reason) ? "feishu_disconnect_noop" : "feishu_disconnect_failed"});
+    } catch {recordDeviceReadDiagnostic({stage:"credential_logout",code:"feishu_disconnect_failed"});}
+    feishuCalendarCache.removeActor({center:serverUrl,actorKey:actor.key});
+  },
   isExpectedActor: isExpectedDesktopActor,
   actorContext: () => ({ key: activeActorKey, version: activeActorContextVersion }),
   intentStore: GROUP_STUDIO ? createFeishuAssociationIntentStore({
     filePath: () => path.join(app.getPath("userData"), "feishu-association-intent.v1.json"),
     centerOrigin: () => serverUrl,
   }) : null,
-  readActor: async ({ signal } = {}) => {
-    const key = activeActorKey, version = activeActorContextVersion;
-    if (!key) return null;
-    const requestSignal=AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(10_000)]);
-    const response = await awaitAbortableOperation(desktopFetch("/api/me", { signal:requestSignal, headers: { Accept: "application/json" } }),requestSignal);
-    const data = await awaitAbortableOperation(response.json(),requestSignal);
-    if (!response.ok || data.ok !== true || !data.session || !isExpectedDesktopActor(key, version)) return null;
-    const actor = data.session;
-    const returnedKey = cleanMessage(actor.employeeId || actor.email || actor.feishuUserId || actor.employeeNo || "").toLowerCase();
-    if (returnedKey !== key) return null;
-    return { key, version, identitySource: actor.identitySource, email: actor.email,
-      feishuUserId: actor.feishuUserId, feishuUnionId: actor.feishuUnionId };
-  },
+  onDiagnostic: recordDeviceReadDiagnostic,
+  readActor: createFeishuCenterIdentityReader({request:desktopFetch,
+    actorContext:() => ({key:activeActorKey,version:activeActorContextVersion}),
+    isExpectedActor:isExpectedDesktopActor,normalizeActorKey:value=>cleanMessage(value),
+  }),
 });
 const feishuAuthorization = createDesktopFeishuAuthorization({
+  reuseAssociation: GROUP_STUDIO,
   run:managedLarkCli.run,configure:managedLarkAuthorizationResources.configure,qr:managedLarkAuthorizationResources.qr,
   install:async () => {throw new Error("bundled_cli_missing");},
-  onAuthorizationChange:(busy) => managedLarkCli.setAuthorizationBusy(busy),
+  onAuthorizationChange:(busy) => { managedLarkCli.setAuthorizationBusy(busy); if (GROUP_STUDIO && busy) feishuCliConnection.clear(); },
   actorContext: () => ({ key: activeActorKey, version: activeActorContextVersion }),
   isExpectedActor: isExpectedDesktopActor, connection: {
     status: feishuCliConnection.status, check: feishuCliConnection.check,
@@ -329,6 +346,7 @@ app.commandLine.appendSwitch("force-renderer-accessibility");
 app.enableSandbox();
 
 app.whenReady().then(async () => {
+  if (process.platform === "win32") app.setAppUserModelId(GROUP_STUDIO ? products.GROUP_STUDIO_PRODUCT.appId : "com.emanager.local.desktopchannel");
   windowSizePreferences = createWindowSizePreferences({
     filePath: path.join(app.getPath("userData"), "window-size.v1.json"),
     defaultSize: EXPANDED_SIZE,
@@ -445,7 +463,9 @@ app.on("before-quit", (event) => {
     desktopPresenceClient = null;
     const local = localCalendarService; localCalendarService = null;
     localPersonalAutomationDispatcher?.invalidate();localPersonalAutomationDispatcher=null;
-    void Promise.allSettled([client?.stop(), local?.close(), desktopDeviceTools?.stop()]).finally(() => app.quit());
+    // Let the native terminate request finish its canceled turn before retrying.
+    // A microtask retry can close the windows while macOS cancels final quit.
+    void Promise.allSettled([client?.stop(), local?.close(), desktopDeviceTools?.stop()]).finally(() => setImmediate(() => app.quit()));
     return;
   }
   quitting = true;
@@ -486,10 +506,10 @@ function createMainWindow() {
     transparent: true,
     backgroundColor: "#00000000",
     alwaysOnTop: windowAlwaysOnTopForState({ isExpanded: expanded }),
-    skipTaskbar: true,
+    skipTaskbar: process.platform !== "win32",
     ...(process.platform === "win32" ? { thickFrame: true } : {}),
     maximizable: GROUP_STUDIO,
-    minimizable: false,
+    minimizable: process.platform === "win32",
     fullscreenable: false,
     hasShadow: false,
     title: GROUP_STUDIO ? "Group Studio 3.0" : "e-Manager Local",
@@ -509,6 +529,13 @@ function createMainWindow() {
     event.preventDefault();
     mainWindow?.setTitle("Group Studio 3.0");
   });
+  if (process.platform === "win32") {
+    for (const event of ["show", "restore"]) mainWindow.on(event, () => {
+      if (expanded || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.setAlwaysOnTop(windowAlwaysOnTopForState({ isExpanded: expanded }));
+      mainWindow.moveTop();
+    });
+  }
   mainWindow.once("ready-to-show", () => mainWindow?.show());
   mainWindow.on("close", (event) => {
     windowSizePreferences?.flush();
@@ -582,6 +609,119 @@ function showCockpitWindow() {
   else windowForLoad.loadFile(path.join(APP_ROOT, "dist", "index.html"), { query: { preview: "cockpit" } });
 }
 
+let nativeUpdateChecking = false;
+
+async function checkForUpdatesFromMenu() {
+  if (nativeUpdateChecking) return;
+  nativeUpdateChecking = true;
+  const originalCenter = serverUrl, originalVersion = activeActorContextVersion, originalActor = activeActorKey;
+  let canReportError = () => !desktopLogoutInProgress && originalCenter === serverUrl && originalVersion === activeActorContextVersion;
+  try {
+    const center = serverUrl;
+    if (desktopLogoutInProgress) return;
+    let verification = await revalidateDesktopSession("manual_update");
+    if (verification.error === "desktop_actor_changed" && !originalActor && activeActorKey && !desktopLogoutInProgress && center === serverUrl) verification = await revalidateDesktopSession("manual_update");
+    if (desktopLogoutInProgress || center !== serverUrl || verification.error === "desktop_actor_changed") return;
+    if (!verification.ok) {
+      if (![401, 403].includes(verification.status)) {
+        await dialog.showMessageBox({ type: "info", title: "检查更新", message: "暂时无法连接更新服务，请检查公司网络后重试。", detail: "未重新要求登录，也未更改现有登录状态。" });
+        return;
+      }
+      const version = activeActorContextVersion;
+      const choice = await dialog.showMessageBox({ type: "info", title: "检查更新", buttons: ["登录并继续更新", "取消"], defaultId: 1, cancelId: 1, noLink: true,
+        message: "当前企业会话已退出或失效。", detail: "企业安装包需要身份验证。登录一次后将自动继续检查更新，无需进入驾驶舱或重新点击。" });
+      if (choice.response !== 0 || desktopLogoutInProgress || version !== activeActorContextVersion || center !== serverUrl) return;
+      const completed = await openLoginWindow({ showMainAfterLogin: false });
+      if (!completed || desktopLogoutInProgress || center !== serverUrl) return;
+      verification = await revalidateDesktopSession("manual_update");
+      // The renderer may establish the just-authenticated actor first. Re-read
+      // once through the same authority rather than accepting stale proof.
+      if (verification.error === "desktop_actor_changed" && activeActorKey && !desktopLogoutInProgress && center === serverUrl) verification = await revalidateDesktopSession("manual_update");
+      if (!verification.ok || desktopLogoutInProgress || center !== serverUrl) {
+        if (!desktopLogoutInProgress && center === serverUrl) await dialog.showMessageBox({ type: "info", title: "检查更新", message: "登录后暂时无法确认更新访问权限，请稍后重试。" });
+        return;
+      }
+    }
+    const actor = activeActorKey, version = activeActorContextVersion;
+    canReportError = () => !desktopLogoutInProgress && actor === activeActorKey && version === activeActorContextVersion && center === serverUrl;
+    const service = ensureReleaseUpdateService();
+    const current = () => !desktopLogoutInProgress && actor === activeActorKey && version === activeActorContextVersion && center === serverUrl && service === releaseUpdateService;
+    canReportError = current;
+    const result = await service?.checkNow("manual") || { status: "disabled" };
+    if (!current()) return;
+    const status = result.status;
+    if (["available", "mandatory_pending", "deferred", "downloaded"].includes(status) && service.getState().canDownload) {
+      const choice = await dialog.showMessageBox({
+        type: "info", title: "发现更新", buttons: [status === "downloaded" ? "打开安装包" : "下载更新", "稍后"],
+        defaultId: 1, cancelId: 1, noLink: true,
+        message: "有可用的 Group Studio 更新。",
+        detail: "安装包会按企业更新流程下载并校验；打开安装包前会再次征求确认。",
+      });
+      if (choice.response !== 0 || !current()) return;
+      if (status !== "downloaded") {
+        const downloaded = await service.downloadAvailable();
+        if (!current()) return;
+        if (downloaded.status !== "downloaded") throw new Error("update_download_unavailable");
+        const openChoice = await dialog.showMessageBox({
+          type: "info", title: "更新已下载", buttons: ["打开安装包", "稍后"], defaultId: 1, cancelId: 1, noLink: true,
+          message: "安装包已下载并通过校验。", detail: "打开后按系统提示完成更新。",
+        });
+        if (openChoice.response !== 0 || !current()) return;
+      }
+      const opened = await service.openDownloaded();
+      if (opened.status !== "installer_opened") throw new Error("update_installer_unavailable");
+      return;
+    }
+    const message = status === "up_to_date" ? "当前已是最新版本。"
+      : ["available", "mandatory_pending", "deferred", "downloaded"].includes(status) ? "发现新版本，请从数字员工中心的 Group Studio 下载入口获取安装包。"
+      : ["downloading", "installing"].includes(status) ? "更新正在进行，请等待当前更新完成。"
+      : ["disabled", "policy_disabled", "trigger_disabled"].includes(status) ? "当前更新策略尚未启用手动检查。"
+      : "暂时无法检查更新，请稍后重试。";
+    await dialog.showMessageBox({ type: "info", title: "检查更新", message });
+  } catch {
+    if (canReportError()) await dialog.showMessageBox({ type: "error", title: "检查更新", message: "暂时无法完成更新操作，请稍后重试。" });
+  } finally { nativeUpdateChecking = false; }
+}
+
+let uninstalling = false;
+
+async function showMacUninstallGuidance() {
+  if (process.platform !== "darwin" || !app.isPackaged || uninstalling) return;
+  uninstalling = true;
+  try {
+    const choice = await dialog.showMessageBox({
+      type: "info", title: "卸载应用", buttons: ["显示应用位置", "取消"], defaultId: 1, cancelId: 1, noLink: true,
+      message: "退出应用后，在访达中将应用移到废纸篓。",
+      detail: "此入口只定位当前应用，不会删除工作记录、材料、登录凭证或钥匙串。",
+    });
+    if (choice.response === 0) {
+      const bundle = path.dirname(path.dirname(path.dirname(app.getPath("exe"))));
+      if (!bundle.endsWith(".app")) throw new Error("app_bundle_unavailable");
+      shell.showItemInFolder(bundle);
+    }
+  } catch {
+    await dialog.showMessageBox({ type: "error", title: "无法显示应用位置", message: "请在访达的应用程序中找到当前应用，退出后移到废纸篓。" });
+  } finally { uninstalling = false; }
+}
+
+async function uninstallWindowsApp() {
+  if (process.platform !== "win32" || !app.isPackaged || uninstalling) return;
+  uninstalling = true;
+  try {
+    const executable = app.getPath("exe");
+    const uninstaller = path.join(path.dirname(executable), `Uninstall ${path.parse(executable).name}.exe`);
+    const error = await shell.openPath(uninstaller);
+    if (error) throw new Error("uninstaller_unavailable");
+    app.quit();
+  } catch {
+    await dialog.showMessageBox({
+      type: "error", title: "无法打开卸载向导",
+      message: "请在 Windows 设置 → 应用 → 已安装的应用中卸载。",
+      detail: "未能打开当前安装目录中的卸载程序，应用将保持运行。",
+    });
+  } finally { uninstalling = false; }
+}
+
 function createTray() {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, "tray-icon.png")
@@ -595,10 +735,21 @@ function createTray() {
       { label: "打开助手", click: () => showExpandedWindow() },
       { label: "收起为桌面宠物", click: () => setExpanded(false) },
     ] : []),
-    { label: "退出登录", click: async () => { await logoutDesktopSession(); showExpandedWindow(); } },
+    ...(GROUP_STUDIO ? [{ label: "检查更新…", click: () => checkForUpdatesFromMenu() }] : []),
+    { label: GROUP_STUDIO ? "退出企业登录（保留飞书授权）" : "退出企业登录（同步注销飞书）", click: async () => { await logoutDesktopSession(); showExpandedWindow(); } },
     { type: "separator" },
+    ...(process.platform === "win32" ? [{ label: "快速卸载…", enabled: app.isPackaged, click: () => uninstallWindowsApp() }] : []),
+    ...(GROUP_STUDIO && process.platform === "darwin" ? [{ label: "卸载…", enabled: app.isPackaged, click: () => showMacUninstallGuidance() }] : []),
     { label: "退出", click: () => app.quit() },
   ]));
+  if (GROUP_STUDIO && process.platform === "darwin") {
+    app.dock?.setMenu(Menu.buildFromTemplate([
+      { label: "个人驾驶舱", click: () => showCockpitWindow() },
+      { label: "检查更新…", click: () => checkForUpdatesFromMenu() },
+      { type: "separator" },
+      { label: "卸载…", enabled: app.isPackaged, click: () => showMacUninstallGuidance() },
+    ]));
+  }
   tray.on("click", () => {
     if (GROUP_STUDIO) { showExpandedWindow(); return; }
     if (!mainWindow?.isVisible()) showExpandedWindow();
@@ -682,6 +833,7 @@ function registerIpcHandlers() {
       platform: process.platform,
       appVersion: app.getVersion(),
       displayVersion: products.displayVersion(PACKAGED_PRODUCT, app.getVersion()),
+      preserveFeishuOnLogout: GROUP_STUDIO,
       updateChannel: releaseUpdateChannel,
       serverUrl,
       serverUrlSource,
@@ -946,8 +1098,12 @@ function registerIpcHandlers() {
     return GROUP_STUDIO ? feishuAuthorization.request(input) : { ok: false };
   });
   registerDesktopPersonalAutomationsIpc({ipcMain,assertSender:assertMainSender,actorContext:() => ({key:activeActorKey,version:activeActorContextVersion}),isExpectedActor:isExpectedDesktopActor,desktopFetch,
+    localService:GROUP_STUDIO ? async()=>{await ensureLocalCalendar();return {store:localPersonalAutomationStore,clock:localPersonalAutomationDispatcher,
+      readTask:rule=>desktopMyTasksService.detail({taskId:rule.lastTaskId,employeeId:rule.employeeId,force:true,expectedActorKey:activeActorKey,expectedActorContextVersion:activeActorContextVersion})};}:null,
     workspace:personalAutomationWorkspace,
     ensureConnection:async()=>Boolean(await desktopDeviceTools?.ensure()),deviceHeaders:()=>desktopDeviceTools?.headers() || {}});
+  registerDesktopTaskAuthorizationIpc({ ipcMain, assertSender: assertMainSender,
+    actorContext: () => ({ key: activeActorKey, version: activeActorContextVersion }), isExpectedActor: isExpectedDesktopActor, desktopFetch });
   registerDesktopMyTasksIpc({
     actorContext: () => ({ key: activeActorKey, version: activeActorContextVersion }),
     assertSender: assertMainSender,
@@ -1064,10 +1220,10 @@ function registerIpcHandlers() {
     const requestVersion = activeActorContextVersion;
     try {
       const { response, data } = await fetchDesktopIdentity("/api/me");
-      const contentType = response.headers.get("content-type") || "";
-      if (!contentType.includes("application/json")) return { connected: false, authenticated: false };
       if (desktopLogoutInProgress || requestVersion !== activeActorContextVersion) return { connected: true, authenticated: false, reasonCode: "desktop_actor_changed" };
-      if (!response.ok || data.ok !== true || !data.session) {
+      const identity = classifyCenterSessionIdentity({response,data});
+      if (identity.status === "unavailable") throw new Error("center_identity_unavailable");
+      if (identity.status === "rejected") {
         conversationHistoryBootstrap = null;
         activeActorProjection = null;
         setActiveActorKey("", { clearDataflowPartition: false });
@@ -1093,17 +1249,19 @@ function registerIpcHandlers() {
         actor: activeActorProjection,
         actorContextVersion: activeActorContextVersion,
       };
-    } catch (error) {
+    } catch {
+      if (desktopLogoutInProgress || requestVersion !== activeActorContextVersion) return { connected: true, authenticated: false, reasonCode: "desktop_actor_changed" };
       if (activeActorKey && activeActorProjection && Date.parse(conversationHistoryBootstrap?.authExpiresAt || "") > Date.now()) {
         return {
           connected: false,
           authenticated: true,
           offline: true,
+          identityStatus: "unavailable",
           actor: activeActorProjection,
           actorContextVersion: activeActorContextVersion,
         };
       }
-      return { connected: false, authenticated: false, error: cleanMessage(error?.message || "系统不可达") };
+      return { connected: false, authenticated: false, identityStatus: "unavailable", reasonCode: "center_identity_unavailable" };
     }
   });
 
@@ -1197,7 +1355,7 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false,signal=nul
     const employeeId = cleanEmployeeId(input?.employeeId);
     const streamId = cleanMessage(input?.streamId || "").slice(0, 120);
     if (!employeeId) throw new Error("desktop_employee_required");
-    const rawMessage = cleanMessage(input?.message || "").slice(0, 800);
+    const rawMessage = cleanMessage(input?.message || "").slice(0, 8000);
     if (containsCredentialText(rawMessage)) throw new Error("desktop_credential_message_blocked");
     const toolConfirmation = normalizeToolConfirmationInput(input?.toolConfirmation);
     const message = toolConfirmation ? CONFIRMATION_DELIVERY_MESSAGE : redactCredentialText(rawMessage);
@@ -1317,16 +1475,18 @@ async function sendDesktopAssistant(event,input,{resumeDelivery=false,signal=nul
       };
       const taskParser = createAssistantTaskStreamParser(acceptSubmittedTask);
       const sandboxBindingParser = createDesktopSandboxBindingStreamParser((binding) => {
-        if (!deviceWorkspaceMaterial || !canContinueRequest()) return;
-        if (binding.workspaceInputDigest !== deviceWorkspaceMaterial.workspaceInputDigest) return;
+        if (!canContinueRequest()) return;
+        if (!binding.sourceTaskId && (!deviceWorkspaceMaterial || binding.workspaceInputDigest !== deviceWorkspaceMaterial.workspaceInputDigest)) return;
         try {
-          const bound = desktopSandboxMainDispatch?.bindAuthorizedTaskInput({
+          const bound = binding.sourceTaskId ? desktopSandboxMainDispatch?.bindAuthorizedTaskContinuation({
+            taskId: binding.taskId, sourceTaskId: binding.sourceTaskId, inputDigest: binding.taskInputDigest, workspaceInputDigest: binding.workspaceInputDigest,
+          }) : desktopSandboxMainDispatch?.bindAuthorizedTaskInput({
             inputDigest: binding.taskInputDigest,
             selectionId: deviceWorkspaceMaterial.selectionRef,
             taskId: binding.taskId,
             workspaceInputDigest: binding.workspaceInputDigest,
           });
-          deviceWorkspaceSelections.delete(deviceWorkspaceMaterial.selectionRef);
+          if (!binding.sourceTaskId) deviceWorkspaceSelections.delete(deviceWorkspaceMaterial.selectionRef);
           if (bound && isManagedLocalCenterOrigin(serverUrl)) {
             void desktopSandboxMainDispatch.claimAndExecute({
               centerOrigin: serverUrl,
@@ -1514,14 +1674,15 @@ async function revalidateDesktopSession(trigger) {
     try {
       const { response, data } = await fetchDesktopIdentity("/api/auth/session/revalidate", { method: "POST" });
       if (desktopLogoutInProgress || requestVersion !== activeActorContextVersion) return { ok: false, error: "desktop_actor_changed", trigger };
-      if (response.ok && data.ok === true) {
-        setActiveActorKey(data.session?.employeeId || data.session?.email || data.session?.feishuUserId || data.session?.employeeNo || activeActorKey);
+      const identity = classifyCenterSessionIdentity({response,data});
+      if (identity.status === "valid") {
+        setActiveActorKey(identity.session.employeeId || identity.session.email || identity.session.feishuUserId || identity.session.employeeNo);
         void recoverPendingConfirmations();
         if (releaseUpdateState.signal.status === "authentication_required") void restartReleaseUpdateSignalClient();
         notifyDesktopSystemStatusChanged();
         return { ok: true, status: data.status || "revalidated", trigger };
       }
-      if ([401, 403].includes(response.status)) {
+      if (identity.status === "rejected") {
         clearDesktopMaterialState();
         conversationHistoryBootstrap = null;
         activeActorProjection = null;
@@ -1560,7 +1721,9 @@ async function fetchDesktopIdentity(pathname, options = {}) {
 
 function logoutDesktopSession() {
   if (desktopLogoutPromise) return desktopLogoutPromise;
-  try { desktopLogoutCliCleanup ||= managedLarkCli.prepareCurrentUserLogout(); } catch (error) {
+  // Group retains the existing Center+actor CLI grants; runtime authority still
+  // revokes synchronously below. Explicit Feishu disconnect owns credential logout.
+  if (!GROUP_STUDIO) try { desktopLogoutCliCleanup ||= managedLarkCli.prepareCurrentUserLogout(); } catch (error) {
     // No active CLI identity still permits local Center logout.
     if (error?.code !== "cli_not_connected") desktopLogoutCliCleanup ||= () => Promise.reject(new Error("cli_logout_context_unavailable"));
   }
@@ -1583,16 +1746,18 @@ function logoutDesktopSession() {
   desktopLogoutPromise = (async () => {
     let serverRevoked = false;
     let localSessionCleared = !serverUrl;
-    let cliCleared = !desktopLogoutCliCleanup;
+    let cliCleared = GROUP_STUDIO || !desktopLogoutCliCleanup;
     try {
-      if (desktopLogoutCliCleanup) {
+      if (!GROUP_STUDIO && desktopLogoutCliCleanup) {
+        recordDeviceReadDiagnostic({stage:"credential_logout",code:"enterprise_logout_started"});
         try {
           const result = await desktopLogoutCliCleanup();
           const value = result?.value;
           cliCleared = result?.failed === false && value?.ok === true &&
             (value.loggedOut === true || (value.loggedOut === false && ["not_configured", "not_logged_in"].includes(value.reason)));
+          recordDeviceReadDiagnostic({stage:"credential_logout",code: cliCleared ? value.loggedOut===false ? "enterprise_logout_noop" : "enterprise_logout_completed" : "enterprise_logout_failed"});
           if (cliCleared) desktopLogoutCliCleanup = null;
-        } catch { /* Retain the fixed old-namespace cleanup for an explicit retry. */ }
+        } catch { recordDeviceReadDiagnostic({stage:"credential_logout",code:"enterprise_logout_failed"}); /* Retain cleanup for explicit retry. */ }
       }
       await Promise.allSettled(retiredIdentityRequests);
       const controller = new AbortController();
@@ -2333,17 +2498,22 @@ async function ensureLocalCalendar() {
   if (localCalendarLoading) return localCalendarLoading;
   localCalendarLoading = (async () => {
     if (quitting) return null;
-    const adapters = [createManagedCliExecutionAdapter({cli:managedLarkCli,connection:feishuCliConnection})];
+    localPersonalAutomationStore ||= createLocalPersonalAutomationStore({databasePath:path.join(app.getPath("userData"),"local-personal-automations.v1.sqlite"),encryption:safeStorageEncryption(),context:calendarProjectionContext});
+    const adapters = [createManagedCliExecutionAdapter({cli:managedLarkCli,connection:feishuCliConnection}),createManagedCliReadAdapter({cli:managedLarkCli,connection:feishuCliConnection}),createFeishuScopedAuthorizationAdapter({authorization:feishuAuthorization}),createLocalPersonalAutomationAdapter({store:localPersonalAutomationStore,context:calendarProjectionContext}),createLocalPersonalAutomationAdapterV2({store:localPersonalAutomationStore,context:calendarProjectionContext})];
     const adapter = adapters[0] || null;
-    localPersonalAutomationDispatcher=createLocalPersonalAutomationDispatcher({context:calendarProjectionContext,request:desktopFetch,
-      workspace:personalAutomationWorkspace,
-      ensureConnection:async()=>{if(!await desktopDeviceTools?.ensure())throw Error("personal_dispatch_failed");},
-      headers:()=>desktopDeviceTools?.headers() || {},onDiagnostic:recordDeviceReadDiagnostic});
+    migrateLocalPersonalAutomations=createLocalPersonalAutomationMigration({store:localPersonalAutomationStore,request:desktopFetch,context:calendarProjectionContext,headers:()=>desktopDeviceTools?.headers()||{},onDiagnostic:recordDeviceReadDiagnostic,onMigrated:async receipts=>{
+      const file=path.join(app.getPath("userData"),"personal-rule-migration-receipts.v1.json");const temporary=file+".next";await writeFile(temporary,JSON.stringify({receipts}),{mode:0o600});await rename(temporary,file);}});
+    localPersonalAutomationDispatcher=createLocalPersonalAutomationClock({store:localPersonalAutomationStore,context:calendarProjectionContext,submitInstruction:submitLocalPersonalInstruction,lookupSubmission:async({employeeId,requestId})=>{
+      const response=await desktopFetch(`/api/digital-employees/${encodeURIComponent(employeeId)}/conversation-submission?requestId=${encodeURIComponent(requestId)}`,{headers:{Accept:"application/json"}});
+      const value=await response.json();
+      if(!response.ok || value?.ok!==true || value.contractVersion!=="conversation-submission-status.v1")throw Error("personal_automation_submission_unknown");
+      return value;
+    },readTask:async rule=>(await desktopMyTasksService.detail({taskId:rule.lastTaskId,employeeId:rule.employeeId,force:true,expectedActorKey:activeActorKey,expectedActorContextVersion:activeActorContextVersion})),onDiagnostic:recordDeviceReadDiagnostic});
     const service = createLocalCalendarService({
       databasePath: path.join(app.getPath("userData"), "local-calendar-rules.v1.sqlite"),
       employee:()=>desktopEmployeeToolIds.get("personal-work-assistant")?.has("device-cli")?desktopCalendarEmployee:null,
       submitInstruction:submitLocalAssistantInstruction, connection: feishuCliConnection, context: calendarProjectionContext, projection: feishuCalendarProjection,
-      onClockTick:()=>localPersonalAutomationDispatcher?.tick() || Promise.resolve(),
+      onClockTick:async()=>{void desktopDeviceTools?.ensure().then(ready=>ready?migrateLocalPersonalAutomations():null).catch(()=>{});await localPersonalAutomationDispatcher.tick();},
       notify: () => { if (!mainWindow?.webContents?.isDestroyed()) mainWindow.webContents.send("desktop:calendar-changed"); },
     });
     localCalendarService = service;
@@ -2359,15 +2529,45 @@ async function ensureLocalCalendar() {
       onDiagnostic: recordDeviceReadDiagnostic,
       onCompleted: (current,acknowledged) => {
         if(retiredLocalAssistantTasks.has(acknowledged.claim?.taskId))return;
+        if ([FEISHU_AUTHORIZATION_TOOL_ID,FEISHU_SCOPED_AUTHORIZATION_TOOL_ID].includes(acknowledged.claim?.toolId) && acknowledged.claim.input.action === "request" && acknowledged.result?.ok) {
+          if (current.actorKey !== activeActorKey || current.actorVersion !== activeActorContextVersion) return;
+          if (acknowledged.result.data?.requiresUserAction === true) {
+            showExpandedWindow();
+            mainWindow?.webContents.send("desktop:feishu-authorization-requested", {
+              actorContextVersion: activeActorContextVersion,
+              ...(acknowledged.claim.toolId === FEISHU_SCOPED_AUTHORIZATION_TOOL_ID
+                ? { scopes: [...acknowledged.claim.input.scopes] }
+                : { permissionType: acknowledged.claim.input.permissionType, permissions: [...acknowledged.claim.input.permissions] }),
+            });
+          }
+          return;
+        }
         feishuCalendarProjection.setContext(current);feishuCalendarProjection.acceptOfficial(current,acknowledged);
         if(acknowledged.claim?.input?.mode==="execute" && acknowledged.claim.input.operation?.domain==="calendar")
           recordDeviceReadDiagnostic({stage:"calendar_projection",code:feishuCalendarProjection.observation()});
       },
-      onFailed: () => {},
+      onFailed: (current, claim, code) => {
+        if (current.actorKey !== activeActorKey || current.actorVersion !== activeActorContextVersion) return;
+        const notice = normalizeDeviceExecutionNotice({actorContextVersion:activeActorContextVersion,
+          taskId:claim?.taskId, toolCallId:claim?.toolCallId, code});
+        if (!notice) return;
+        for (const window of [mainWindow, cockpitWindow]) {
+          if (window && !window.isDestroyed()) window.webContents.send("desktop:device-execution-failure", notice);
+        }
+      },
     });
     service.start(); return service;
   })().finally(() => { localCalendarLoading = null; });
   return localCalendarLoading;
+}
+
+async function submitLocalPersonalInstruction({signal,...input}) {
+  const sender=(mainWindow||cockpitWindow)?.webContents;
+  if(!sender || sender.isDestroyed())throw Error("desktop_assistant_unavailable");
+  return new Promise((resolve,reject)=>{
+    void sendDesktopAssistant({sender},input,{signal,onSubmittedTask:task=>resolve({ok:true,taskId:task.taskId})})
+      .then(()=>reject(Error("personal_automation_submission_unconfirmed")),reject);
+  });
 }
 
 async function submitLocalAssistantInstruction({signal,...input}) {
@@ -2384,17 +2584,10 @@ async function submitLocalAssistantInstruction({signal,...input}) {
 // Bounded local operational evidence only: no identity, arguments, results,
 // vendor messages or task references enter this file.
 function recordDeviceReadDiagnostic({ stage, code = "" } = {}) {
-  const stages = ["execution_started", "authority", "pre_identity", "helper", "post_identity", "identity_completed",
-    "execution_failed", "execution_finished", "result_started", "result_finished", "transport_failed", "calendar_projection", "personal_dispatch"];
-  const codes = ["", "allowed", "blocked", "transport_failed", "completed", "failed", "canceled",
-    "device_execution_canceled", "device_execution_failed", "device_execution_authority_unavailable", "device_execution_authority_changed",
-    "device_execution_claim_expired", "cli_not_connected", "cli_authorization_required", "cli_unavailable",
-    "calendar_query_unrecognized", "calendar_query_partial", "calendar_query_complete", "calendar_query_failed", "calendar_primary_identified",
-    "personal_dispatch_submitted", "personal_dispatch_not_due", "personal_dispatch_failed", "personal_dispatch_busy", "personal_dispatch_exhausted",
-    "personal_dispatch_device_unavailable", "personal_dispatch_authorization_changed", "personal_dispatch_revision_conflict"];
-  if (!stages.includes(stage) || !codes.includes(code)) return;
-  deviceReadDiagnostics.push({ at: new Date().toISOString(), stage, code });
-  if (deviceReadDiagnostics.length > 32) deviceReadDiagnostics.shift();
+  const entry = safeDeviceReadDiagnostic({stage,code});
+  if (!entry) return;
+  deviceReadDiagnostics.push(entry);
+  if (deviceReadDiagnostics.length > 128) deviceReadDiagnostics.shift();
   const snapshot = JSON.stringify({ schemaVersion: 1, events: deviceReadDiagnostics });
   deviceDiagnosticWrite = deviceDiagnosticWrite.then(() => writeFile(path.join(app.getPath("userData"), "device-read-diagnostics.v1.json"), snapshot, { mode: 0o600 })).catch(() => {});
 }
@@ -2688,11 +2881,11 @@ async function assertAuthorizedMaterialFilesUnchanged(files = []) {
   }
 }
 
-function openLoginWindow() {
-  if (desktopLogoutInProgress) return;
+function openLoginWindow({ showMainAfterLogin = true } = {}) {
+  if (desktopLogoutInProgress) return Promise.resolve(false);
   if (loginWindow && !loginWindow.isDestroyed()) {
     loginWindow.focus();
-    return;
+    return loginCompletionPromise;
   }
   const allowedOrigin = new URL(serverUrl).origin;
   const loginUrl = new URL("/", `${serverUrl}/`);
@@ -2708,6 +2901,9 @@ function openLoginWindow() {
   });
   secureWebContents(loginWindow.webContents, [allowedOrigin, ...FORTRESS_LOGIN_ALLOWED_ORIGINS]);
   const attemptWindow = loginWindow;
+  let settleLogin;
+  const completion = new Promise(resolve => { settleLogin = resolve; });
+  loginCompletionPromise = completion;
   let loginCompleted = false;
   let checkingLogin = false;
   notifyDesktopLoginState({ phase: "waiting" });
@@ -2724,8 +2920,7 @@ function openLoginWindow() {
       loginCompleted = true;
       notifyDesktopLoginState({ phase: "restoring" });
       notifyDesktopSystemStatusChanged();
-      mainWindow?.show();
-      mainWindow?.focus();
+      if (showMainAfterLogin) { mainWindow?.show(); mainWindow?.focus(); }
       attemptWindow.close();
       return true;
     } catch {
@@ -2761,6 +2956,8 @@ function openLoginWindow() {
     clearInterval(attemptTimer);
     if (loginStatusTimer === attemptTimer) loginStatusTimer = null;
     if (loginWindow === attemptWindow) loginWindow = null;
+    if (loginCompletionPromise === completion) loginCompletionPromise = null;
+    settleLogin(loginCompleted);
     if (!loginCompleted) notifyDesktopLoginState({ phase: "idle" });
     notifyDesktopSystemStatusChanged();
   });
@@ -2772,6 +2969,7 @@ function openLoginWindow() {
     });
     attemptWindow.close();
   });
+  return completion;
 }
 
 function notifyDesktopLoginState(state) {
@@ -3049,6 +3247,7 @@ function serverConnectionErrorMessage() {
 }
 
 function showExpandedWindow() {
+  if (mainWindow?.isMinimized()) mainWindow.restore();
   mainWindow?.show();
   setExpanded(true);
   mainWindow?.focus();
@@ -3056,6 +3255,7 @@ function showExpandedWindow() {
 
 function setExpanded(nextExpanded) {
   const willExpand = Boolean(nextExpanded);
+  if (!willExpand && mainWindow?.isMinimized?.()) mainWindow.restore();
   if (expanded && willExpand && mainWindow?.isMaximized?.()) return;
   if (expanded && !willExpand) {
     if (mainWindow?.isMaximized?.()) mainWindow.unmaximize();
@@ -3076,7 +3276,7 @@ function setExpanded(nextExpanded) {
   mainWindow.webContents.send("desktop:window-state", { expanded });
   if (shouldRestoreVisiblePet) {
     setTimeout(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (!mainWindow || mainWindow.isDestroyed() || expanded) return;
       mainWindow.webContents.invalidate();
       mainWindow.showInactive();
     }, 60);

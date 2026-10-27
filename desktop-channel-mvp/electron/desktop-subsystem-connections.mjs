@@ -64,6 +64,7 @@ export function createDesktopSubsystemConnections({ actorContext, isExpectedActo
         icon: ["database", "users", "identification"].includes(adapter?.icon) ? adapter.icon : "plugs",
         employees: connection.employees,
         state: safeState,
+        ...(["feishu_center_identity_unavailable", "feishu_association_connection_unavailable"].includes(state.reasonCode) ? {reasonCode:state.reasonCode} : {}),
         renewal: adapter?.renewal || "unknown",
         associationOnly: connection.credentialMode === "device_local_cli",
         actions: state.actionsEnabled === false ? [] : actions,

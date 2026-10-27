@@ -172,7 +172,12 @@ function requireUserTranscriptEntry(entry, sessionId) {
       "execution task input must reference a user message in the supplied session",
     );
   }
-  rejectUnknownFields(entry.message, new Set(["content", "role", "outputFormat", "executionBudget"]), "submission transcript message");
+  rejectUnknownFields(entry.message, new Set(["content", "role", "outputFormat", "executionBudget", "localScheduleContext"]), "submission transcript message");
+  if(entry.message.localScheduleContext!=null){const value=entry.message.localScheduleContext;
+    requirePlainObject(value,"execution_task_local_schedule_context_invalid","private local schedule context required");
+    rejectUnknownFields(value,new Set(["sourceTaskId","token"]),"private local schedule context");
+    if(typeof value.sourceTaskId!=="string" || !/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/.test(value.sourceTaskId) || typeof value.token!=="string" || !value.token || value.token.length>8192)throw submissionProjectorError("execution_task_local_schedule_context_invalid","private local schedule context invalid");
+  }
   normalizeAgentExecutionBudget(entry.message.executionBudget);
   if (entry.message.outputFormat != null) normalizedOutputFormat(entry.message.outputFormat);
   requiredOpaqueText(entry.entryId, "transcriptEntry.entryId", 240);

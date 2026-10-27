@@ -1,14 +1,15 @@
 import { cockpitTaskTitle } from "./personalCockpitModel.js";
+import { schedulePeriods } from "../../shared/automation-schedule-history.mjs";
 
 export function automationSourceTask(rule, tasks = []) {
-  return rule.sourceTaskId ? tasks.find(task => task.id === rule.sourceTaskId && task.employeeId === rule.employeeId) || null : null;
+  return rule.sourceTaskId ? tasks.find(task => task.id === rule.sourceTaskId) || null : null;
 }
 
 export function automationTaskTitle(rule, tasks = []) {
   return cockpitTaskTitle(automationSourceTask(rule, tasks) || {});
 }
 
-// Presentation estimates only. Center remains authoritative for dispatch and actual runs.
+// Presentation estimates only. The local scheduler owns dispatch; Runtime owns execution.
 export function nextAutomationTime(rule, now = Date.now()) {
   const start = Date.parse(rule.startAt), end = Date.parse(rule.expiresAt);
   const interval = Number(rule.intervalSeconds) * 1000;
@@ -39,7 +40,19 @@ export function automationWeek(automations, days, now = Date.now(), runHistory =
       seen.add(run.taskId);
       return true;
     }).sort((a,b) => Date.parse(a.scheduledFor) - Date.parse(b.scheduledFor));
-    const history = runs.length ? [{rule, kind:"history", runs, first:Date.parse(runs[0].scheduledFor), last:Date.parse(runs.at(-1).scheduledFor), count:runs.length}] : [];
+    // Past arrangements are a projection of saved schedule periods, never runs.
+    let count=0,first=Infinity,last=-Infinity,legacy=false;
+    for (const period of schedulePeriods(rule)) {
+      if (!period.legacy && !['active','attention_required'].includes(period.state)) continue;
+      const anchor=Date.parse(period.startAt),interval=Number(period.intervalSeconds)*1000;
+      const from=Math.max(day.start,Date.parse(period.effectiveFrom),anchor);
+      const until=Math.min(day.end,now,Date.parse(period.expiresAt),period.effectiveUntil ? Date.parse(period.effectiveUntil) : Infinity);
+      if (![anchor,interval,from,until].every(Number.isFinite) || interval<60000 || until<=from) continue;
+      const a=Math.max(0,Math.ceil((from-anchor)/interval)),b=Math.ceil((until-anchor)/interval)-1;
+      if (b<a) continue;
+      count+=b-a+1;first=Math.min(first,anchor+a*interval);last=Math.max(last,anchor+b*interval);legacy ||= Boolean(period.legacy);
+    }
+    const history = count ? [{rule,kind:"planned",runs,first,last,count,legacy}] : runs.length ? [{rule, kind:"history", runs, first:Date.parse(runs[0].scheduledFor), last:Date.parse(runs.at(-1).scheduledFor), count:runs.length}] : [];
     const next = nextAutomationTime(rule, now);
     if (next === null) return history;
     const interval = rule.intervalSeconds * 1000;
@@ -50,11 +63,16 @@ export function automationWeek(automations, days, now = Date.now(), runHistory =
   }).sort((a,b) => a.first - b.first)}));
 }
 
-const RUN_LABELS = {completed:"已完成",failed:"失败",canceled:"已取消",cancelled:"已取消",blocked:"受阻",interrupted:"已中断",running:"执行中",queued:"排队中",lost:"记录不可用"};
+const RUN_LABELS = {completed:"已完成",failed:"失败",canceled:"已取消",cancelled:"已取消",blocked:"受阻",interrupted:"已中断",running:"执行中",queued:"排队中",submitted:"已提交",lost:"记录不可用"};
 export function automationRunSummary(runs) {
   const counts = new Map();
   for (const run of runs) { const label = RUN_LABELS[run.status] || "状态待确认"; counts.set(label, (counts.get(label) || 0) + 1); }
   return [...counts].map(([label,count]) => `${label} ${count} 次`).join(" · ");
+}
+
+export function automationExecutionLabel(event) {
+  if (!event.runs?.length) return "未确认执行";
+  return `执行记录：${automationRunSummary(event.runs)}`;
 }
 
 export function upcomingAutomations(automations, now = Date.now()) {
