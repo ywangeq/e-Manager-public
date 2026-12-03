@@ -1,4 +1,7 @@
+import { createOpsSessionMonitorReader } from "./ops-session-monitor-reader.mjs";
 import { createOpsTaskAnalyticsReader } from "./ops-task-analytics-reader.mjs";
+import { createOpsModelRequestQualityReader } from "./ops-model-request-quality-reader.mjs";
+import { createOpsModelTokenUsageReader } from "./ops-model-token-usage-reader.mjs";
 import { createOpsModelRequestAnalyticsReader } from "./ops-model-request-analytics-reader.mjs";
 import { createDeviceReadAttemptRepository } from "./device-read-attempt-repository.mjs";
 import { createPersonalAutomationRepository } from "./personal-automation-repository.mjs";
@@ -241,6 +244,9 @@ export function createSqliteExecutionTaskRepository({
     releaseToWaitingWithLease,
     schemaVersion,
     summarizeOpsRuntimeTaskAnalytics: createOpsTaskAnalyticsReader(database),
+    readOpsSessions: createOpsSessionMonitorReader(database),
+    readOpsModelRequestQuality: createOpsModelRequestQualityReader(database),
+    summarizeOpsModelTokenUsage: createOpsModelTokenUsageReader(database),
     summarizeOpsModelRequestAnalytics: createOpsModelRequestAnalyticsReader(database),
     summarizeOpsRuntimeTasks: opsIncidentDiagnosisStore.summarizeRuntimeTasks,
     summarizeOpsRuntimeTaskPerformance: opsIncidentDiagnosisStore.summarizeRuntimeTaskPerformance,

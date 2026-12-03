@@ -1,3 +1,4 @@
+import OpsSessionMonitorPanel from "./OpsSessionMonitorPanel";
 import OpsModelRequestAnalyticsPanel from "./OpsModelRequestAnalyticsPanel";
 import { smoothTrendPath } from "../lib/smoothTrend.js";
 import OpsTaskAnalyticsPanel from "./OpsTaskAnalyticsPanel";
@@ -8,6 +9,7 @@ import {
   AlertTriangle,
   ChartColumnIncreasing,
   DatabaseZap,
+  MessagesSquare,
   ShieldAlert,
   UsersRound,
 } from "lucide-react";
@@ -537,7 +539,7 @@ function collectionStatusTone(status, summary) {
   return "good";
 }
 
-function buildRuntimeAlertRules({ status, observationMetrics, candidateCount = 0, incidentCount = 0, policyRows, qualityEvents }) {
+function buildRuntimeAlertRules({ status, policyRows, qualityEvents }) {
   const rules = [];
   const p0p1Count = qualityEvents.filter(isHighSeverity).length;
   const quotaRows = policyRows.filter((row) => {
@@ -554,36 +556,6 @@ function buildRuntimeAlertRules({ status, observationMetrics, candidateCount = 0
       status: "待处理",
       signal: "/api/ops/runtime-task-summary 未返回可用聚合。",
       nextAction: "检查 LAN 后端、登录态与 canonical task repository。",
-    });
-  }
-  if (observationMetrics.failed) {
-    rules.push({
-      id: "runtime-task-failures",
-      title: "canonical Runtime 出现失败任务",
-      severity: "P1",
-      status: "待诊断",
-      signal: `近 7 日聚合到 ${observationMetrics.failed} 个失败任务。`,
-      nextAction: "先查看异常候选，并从受控诊断档案确认安全证据。",
-    });
-  }
-  if (observationMetrics.blocked) {
-    rules.push({
-      id: "runtime-task-blocked",
-      title: "canonical Runtime 出现治理阻断",
-      severity: "P2",
-      status: "需核对",
-      signal: `近 7 日聚合到 ${observationMetrics.blocked} 个 blocked/rejected 任务。`,
-      nextAction: "核对授权、调用门禁或输入契约；不要直接视为运行故障。",
-    });
-  }
-  if (candidateCount) {
-    rules.push({
-      id: "runtime-incident-candidates",
-      title: "存在未归档异常候选",
-      severity: "P2",
-      status: "待诊断",
-      signal: `${candidateCount} 条候选来自 canonical Runtime 终态投影。`,
-      nextAction: "按需补充近一周诊断档案；该动作不会改写源任务。",
     });
   }
   if (p0p1Count) {
@@ -606,43 +578,22 @@ function buildRuntimeAlertRules({ status, observationMetrics, candidateCount = 0
       nextAction: "检查调用方、部门额度和是否需要排队或扩容。",
     });
   }
-  if (incidentCount) {
-    rules.push({
-      id: "runtime-incident-archive",
-      title: "存在可复查问题档案",
-      severity: "P3",
-      status: "已归档",
-      signal: `${incidentCount} 条档案保留了版本化安全诊断。`,
-      nextAction: "复查诊断层级；修复仍需新建受控 Runtime 任务。",
-    });
-  }
-  return rules.slice(0, 5);
+  return rules;
 }
 
-function RuntimeAttentionItem({ onOpenCandidates, row }) {
-  const hasCandidate = Boolean(row.summary.tasks.failed || row.summary.tasks.blocked);
-  const content = (
-    <>
-      <div>
-        <strong>{row.employee.name || row.summary.employeeId}</strong>
-        <small>{row.summary.tasks.failed} 失败 · {row.summary.tasks.blocked} 阻断 · {row.summary.tasks.active} 处理中 · 最近 {formatTime(row.summary.lastRunAt)}</small>
-      </div>
-      <span className={`status-pill ${row.healthTone}`}>{hasCandidate ? `${row.healthLabel} · 查看候选` : row.healthLabel}</span>
-      <p>{hasCandidate ? "点击进入该员工的异常候选，完成诊断后才能形成受控修复草案。" : row.summary.nextAction}</p>
-    </>
-  );
-
-  if (!hasCandidate) return <div className="ops-runtime-attention-row">{content}</div>;
-  return (
-    <button
-      className="ops-runtime-attention-row is-actionable"
-      type="button"
-      onClick={() => onOpenCandidates(row.summary.employeeId)}
-      aria-label={`查看 ${row.employee.name || row.summary.employeeId} 的异常候选`}
-    >
-      {content}
-    </button>
-  );
+function RuntimeAttentionItem({ onOpenCandidates, onOpenEmployee, row }) {
+  const { employeeId, tasks } = row.summary;
+  return <div className="ops-runtime-attention-row">
+    <div>
+      <button className="ops-session-link" type="button" onClick={() => onOpenEmployee(employeeId)}>
+        {row.employee.name || employeeId}
+      </button>
+      <small>{tasks.failed} 失败 · {tasks.blocked} 阻断 · {tasks.active} 处理中</small>
+    </div>
+    {tasks.failed || tasks.blocked
+      ? <button type="button" className="ops-session-link" onClick={() => onOpenCandidates(employeeId)}>查看候选</button>
+      : <span className={`status-pill ${row.healthTone}`}>{row.healthLabel}</span>}
+  </div>;
 }
 
 function RuntimeOverview({
@@ -658,6 +609,9 @@ function RuntimeOverview({
   policyRows,
   qualityEvents,
   runtimeAttentionRows,
+  onOpenEmployee,
+  onOpenUsage,
+  onOpenIncidents,
   onOpenCandidates,
 }) {
   const health = buildRuntimeHealth({ status: runtimeTaskState.status, observationMetrics: runtimeMetrics });
@@ -665,13 +619,9 @@ function RuntimeOverview({
   const p0p1Count = qualityEvents.filter(isHighSeverity).length;
   const alerts = buildRuntimeAlertRules({
     status: runtimeTaskState.status,
-    observationMetrics: runtimeMetrics,
-    candidateCount,
-    incidentCount,
     policyRows,
     qualityEvents,
   });
-  const eventSeries = (summary?.dailySeries || []).map((day) => ({ label: day.label, value: day.eventCount || 0 }));
   const runtimeCoverage = runtimeTaskState.data?.coverage;
 
   return (
@@ -712,13 +662,14 @@ function RuntimeOverview({
               </div>
               <div>
                 <dt>候选 / 档案</dt>
-                <dd>{candidateCount} / {incidentCount}</dd>
+                <dd><button type="button" className="ops-session-link" aria-label="查看异常候选" onClick={() => onOpenCandidates("")}>{candidateCount ?? "—"}</button>
+                  {" / "}<button type="button" className="ops-session-link" aria-label="查看问题档案" onClick={onOpenIncidents}>{incidentCount ?? "—"}</button></dd>
               </div>
             </dl>
             <div className="ops-runtime-usage">
               <span>辅助使用采集</span>
               <strong className={`is-${statusToneClass(collectionStatusTone(status, summary))}`}>{collectionStatusLabel(status, summary)}</strong>
-              <small>{summary?.metrics?.events7d ?? 0} 条事件 · {summary?.metrics?.activeUsers7d ?? 0} 位活跃用户</small>
+              <button className="ops-session-link" type="button" onClick={onOpenUsage}>查看平台使用 →</button>
             </div>
           </div>
           <OpsRuntimeScoreExplanation health={health} windowDays={runtimeCoverage?.windowDays || 7} />
@@ -739,15 +690,16 @@ function RuntimeOverview({
           <div className="panel-head">
             <div>
               <p className="eyebrow">Priority queue</p>
-              <h2>需处理的真实任务</h2>
+              <h2>需关注员工</h2>
             </div>
-            <span className={`status-pill ${runtimeAttentionRows.length ? "warn" : "good"}`}>{runtimeAttentionRows.length || 0} 项</span>
+            <span className={`status-pill ${runtimeAttentionRows.length ? "warn" : "good"}`}>{runtimeTaskState.status === "ready" ? runtimeAttentionRows.length : "—"} 位员工</span>
           </div>
           <div className="ops-runtime-attention-list">
-            {runtimeAttentionRows.length ? runtimeAttentionRows.map((row) => (
-              <RuntimeAttentionItem key={row.summary.employeeId} row={row} onOpenCandidates={onOpenCandidates} />
-            )) : <p className="business-system-empty">当前聚合窗口没有失败、阻断或仍在处理的 canonical Runtime 任务。</p>}
+            {runtimeAttentionRows.length ? runtimeAttentionRows.slice(0, 4).map((row) => (
+              <RuntimeAttentionItem key={row.summary.employeeId} row={row} onOpenCandidates={onOpenCandidates} onOpenEmployee={onOpenEmployee} />
+            )) : <p className="business-system-empty">{runtimeTaskState.status === "ready" ? "近 7 天没有失败、阻断或处理中的任务。" : runtimeTaskState.status === "error" ? "员工任务读取失败。" : "正在读取员工任务…"}</p>}
           </div>
+          {runtimeAttentionRows.length > 4 && <button type="button" className="ops-session-link" onClick={() => onOpenEmployee("")}>查看全部员工明细 →</button>}
         </article>
 
         <article className="panel ops-alert-panel">
@@ -770,32 +722,20 @@ function RuntimeOverview({
         </article>
       </section>
 
-      <section className="ops-runtime-secondary">
-        <article className="panel ops-chart-panel">
-          <div className="panel-head">
-            <div>
-              <p className="eyebrow">Usage telemetry</p>
-              <h2>真实使用事件趋势</h2>
-            </div>
-            <Activity size={20} />
-          </div>
-          {eventSeries.length ? <MiniLineChart title="采集事件" series={eventSeries} suffix=" 条" /> : <p className="business-system-empty">等待后端返回真实使用事件。</p>}
-        </article>
+      <article className="panel ops-governance-context">
+        <div className="panel-head">
+          <div><p className="eyebrow">Governance context</p><h2>控制面辅助投影</h2></div>
+          <span className="status-pill muted">不作为任务事实</span>
+        </div>
+        <div className="ops-governance-context-metrics">
+          <span><b>{policyRows.length}</b> 条调用门禁</span>
+          <span><b>{formatMetricNumber(policyTotals.callsToday, 0)}</b> 次今日调用</span>
+          <span><b>{qualityEvents.length}</b> 条质量事件</span>
+          <span><b>{p0p1Count}</b> 个 P0/P1</span>
+        </div>
+        <p>待接入：Provider Gateway SLA / TTFT、Worker Lease 队列与系统资源。未接入前不展示静态数值。</p>
+      </article>
 
-        <article className="panel ops-governance-context">
-          <div className="panel-head">
-            <div><p className="eyebrow">Governance context</p><h2>控制面辅助投影</h2></div>
-            <span className="status-pill muted">不作为任务事实</span>
-          </div>
-          <div className="ops-governance-context-metrics">
-            <span><b>{policyRows.length}</b> 条调用门禁</span>
-            <span><b>{formatMetricNumber(policyTotals.callsToday, 0)}</b> 次今日调用</span>
-            <span><b>{qualityEvents.length}</b> 条质量事件</span>
-            <span><b>{p0p1Count}</b> 个 P0/P1</span>
-          </div>
-          <p>待接入：Provider Gateway SLA / TTFT、Worker Lease 队列与系统资源。未接入前不展示静态数值。</p>
-        </article>
-      </section>
     </>
   );
 }
@@ -965,8 +905,15 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
   const [backfillState, setBackfillState] = useState({ status: "idle", message: "" });
   const [evidenceDiagnosisState, setEvidenceDiagnosisState] = useState({ status: "idle", message: "" });
   const [scanState, setScanState] = useState({ status: "idle", message: "" });
+  const [focusedEmployee, setFocusedEmployee] = useState("");
   const [activeOpsSheet, setActiveOpsSheet] = useState("overview");
+  const [sessionEntry, setSessionEntry] = useState(null);
   const [candidateEmployeeFilter, setCandidateEmployeeFilter] = useState("");
+  useEffect(() => {
+    if (activeOpsSheet === "employees" && focusedEmployee) {
+      document.getElementById("ops-employee-" + focusedEmployee)?.focus();
+    }
+  }, [activeOpsSheet, focusedEmployee]);
 
   useEffect(() => {
     if (!isSystemAdmin) return undefined;
@@ -1026,7 +973,6 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
     () => buildObservationRows({ employees, invocationPolicies, qualityEvents, runtimeSummaries }),
     [employees, invocationPolicies, qualityEvents, runtimeSummaries],
   );
-  const observationMetrics = useMemo(() => buildObservationMetrics(observationRows), [observationRows]);
   const runtimeObservationRows = useMemo(() => observationRows
     .filter((row) => row.summary.source === "canonical_execution_task" && row.summary.calls > 0)
     .map((row) => {
@@ -1045,8 +991,9 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
       };
     }).sort((left, right) => left.healthRank - right.healthRank || (right.issueRate || 0) - (left.issueRate || 0)), [observationRows]);
   const runtimeObservationMetrics = useMemo(() => buildObservationMetrics(runtimeObservationRows), [runtimeObservationRows]);
-  const runtimeAttentionRows = runtimeObservationRows.filter((row) => row.healthKey !== "stable").slice(0, 4);
-  const policyRows = observationRows.filter((row) => row.policy).slice(0, 4);
+  const runtimeAttentionRows = runtimeObservationRows.filter(({ summary: { tasks } }) => tasks.failed || tasks.blocked || tasks.active);
+  const policyRows = observationRows.filter((row) => row.policy);
+  const eventSeries = (summary?.dailySeries || []).map((day) => ({ label: day.label, value: day.eventCount || 0 }));
   const employeeObservationSummary = runtimeTaskState.status === "ready"
     ? `${runtimeObservationRows.length} 个员工 · ${runtimeObservationMetrics.tasks} 个任务 · ${runtimeObservationMetrics.failed} 失败 / ${runtimeObservationMetrics.blocked} 阻断 / ${runtimeObservationMetrics.canceled} 取消`
     : runtimeTaskState.status === "error" ? "任务读取失败，评分不可用" : "任务读取中";
@@ -1057,15 +1004,16 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
       icon: Activity,
       label: "运行总览",
       description: "运行态 / 调用门禁",
-      detail: `${observationMetrics.intervention + observationMetrics.watch} 个待关注`,
+      detail: `${runtimeAttentionRows.length} 位员工待关注`,
     },
     {
       id: "model-requests",
       icon: ChartColumnIncreasing,
       label: "模型调用",
-      description: "请求峰值 / 上下文",
+      description: "Token 用量 / 请求峰值",
       detail: "5 / 10 分钟活跃窗口",
     },
+    { id: "sessions", icon: MessagesSquare, label: "会话", description: "会话任务 / Token 用量" },
     {
       id: "employees",
       icon: UsersRound,
@@ -1128,14 +1076,18 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
                 aria-controls={`ops-sheet-${sheet.id}`}
                 id={`ops-sheet-tab-${sheet.id}`}
                 key={sheet.id}
-                onClick={() => setActiveOpsSheet(sheet.id)}
+                onClick={() => {
+                  if (sheet.id === "employees") setFocusedEmployee("");
+                  if (sheet.id === "sessions" && !isActive) setSessionEntry(null);
+                  setActiveOpsSheet(sheet.id);
+                }}
               >
                 <SheetIcon size={18} aria-hidden="true" />
                 <span>
                   <strong>{sheet.label}</strong>
                   <small>{sheet.description}</small>
                 </span>
-                <b>{sheet.detail}</b>
+                {sheet.detail && <b>{sheet.detail}</b>}
               </button>
             );
           })}
@@ -1154,15 +1106,18 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
               summary={summary}
               status={status}
               runtimeMetrics={runtimeObservationMetrics}
-                runtimeTaskState={runtimeTaskState}
-                runtimePerformanceState={runtimePerformanceState}
-                runtimeTaskPerformanceState={runtimeTaskPerformanceState}
-                employees={employees}
-              candidateCount={incidentCandidates.length}
-              incidentCount={incidents.length}
+              runtimeTaskState={runtimeTaskState}
+              runtimePerformanceState={runtimePerformanceState}
+              runtimeTaskPerformanceState={runtimeTaskPerformanceState}
+              employees={employees}
+              candidateCount={candidateState.status === "ready" ? incidentCandidates.length : null}
+              incidentCount={incidentState.status === "ready" ? incidents.length : null}
               policyRows={policyRows}
               qualityEvents={qualityEvents}
               runtimeAttentionRows={runtimeAttentionRows}
+              onOpenIncidents={() => setActiveOpsSheet("incidents")}
+              onOpenUsage={() => { setActiveOpsSheet("usage"); document.getElementById("ops-sheet-tab-usage")?.focus(); }}
+              onOpenEmployee={(id) => { setFocusedEmployee(id); setActiveOpsSheet("employees"); }}
               onOpenCandidates={(employeeId) => {
                 setCandidateEmployeeFilter(employeeId);
                 setActiveOpsSheet("candidates");
@@ -1201,7 +1156,7 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
                 </thead>
                 <tbody>
                   {runtimeObservationRows.map((row) => (
-                    <tr key={row.summary.employeeId}>
+                    <tr key={row.summary.employeeId} id={"ops-employee-" + row.summary.employeeId} tabIndex={-1}>
                       <td>
                         <div className="table-user">
                           <strong>{row.employee.name || row.summary.employeeId}</strong>
@@ -1316,7 +1271,13 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
           />
         ) : null}
 
-        {activeOpsSheet === "model-requests" ? <OpsModelRequestAnalyticsPanel employees={employees} /> : null}
+        {activeOpsSheet === "model-requests" ? <OpsModelRequestAnalyticsPanel employees={employees} onSelectEmployee={(entry) => {
+          setSessionEntry(entry);
+          setActiveOpsSheet("sessions");
+          document.getElementById("ops-sheet-tab-sessions")?.focus();
+        }} /> : null}
+
+        {activeOpsSheet === "sessions" && <OpsSessionMonitorPanel employees={employees} initial={sessionEntry} />}
 
         {activeOpsSheet === "usage" ? (
           <>
@@ -1389,6 +1350,11 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
                     <ChartColumnIncreasing size={20} />
                   </div>
                   <DauTrendLineChart series={summary.dailySeries || []} />
+                </section>
+
+                <section className="panel">
+                  <div className="panel-head"><h2>近 7 日使用事件趋势</h2><Activity size={20} /></div>
+                  <MiniLineChart title="采集事件" series={eventSeries} suffix=" 条" />
                 </section>
 
                 <section className="panel">

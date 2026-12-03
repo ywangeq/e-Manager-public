@@ -62,7 +62,7 @@ function createOpenAiChatCompletionsProviderAdapter({
       id,
       model,
       output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }],
-      usage,
+      usage: canonicalChatUsage(usage),
     };
   }
 
@@ -180,6 +180,12 @@ function chatToolFromCanonical(tool = {}, compat = {}) {
   };
 }
 
+function canonicalChatUsage(usage) {
+  if (!usage || typeof usage !== "object") return {};
+  const cached = usage.prompt_tokens_details?.cached_tokens;
+  return cached == null ? usage : { ...usage, cached_input_tokens: cached };
+}
+
 function chatPayloadAsCanonicalResponse(payload = {}) {
   const choice = Array.isArray(payload.choices) ? payload.choices[0] : null;
   const message = choice?.message;
@@ -203,7 +209,7 @@ function chatPayloadAsCanonicalResponse(payload = {}) {
     id: cleanText(payload.id),
     model: cleanText(payload.model),
     output,
-    usage: payload.usage && typeof payload.usage === "object" ? payload.usage : {},
+    usage: canonicalChatUsage(payload.usage),
   };
 }
 

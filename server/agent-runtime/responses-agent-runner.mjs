@@ -731,7 +731,7 @@ function createResponsesAgentRunner({
         }
         return {
           text: readResponsesOutputText(payload),
-          usage: sanitizeUsage(payload.usage),
+          usage: payload.usage,
         };
       }
       return {
@@ -739,7 +739,8 @@ function createResponsesAgentRunner({
         usage: {},
       };
     }, { runtimeEvidenceState, runtimeTask, signal, requestContext: { input: prompt.input } });
-    runtimeEvidenceState.usage = result.usage;
+    const usage = sanitizeUsage(result.usage);
+    runtimeEvidenceState.usage = usage;
     await persistRuntimeEvidence(runtimeEvidenceState, "model_response_received", runtimeTask);
     const text = formatOutput(result.text);
     if (!text) throw new Error("agent_runtime_empty_reply");
@@ -752,7 +753,7 @@ function createResponsesAgentRunner({
         requestCount: runtimeEvidenceState.requestCount,
         toolCallCount: 0,
         toolCalls: [],
-        usage: result.usage,
+        usage,
       },
     };
   }
@@ -1312,9 +1313,7 @@ function appendRuntimeRequestMetric(state, {
   const inputItemCount = Array.isArray(input) ? input.length : (input == null ? 0 : 1);
   const inputCharacterCount = boundedInputCharacterCount(input);
   const usage = sanitizeUsage(result?.usage);
-  const cachedInputTokens = Number(
-    result?.usage?.input_tokens_details?.cached_tokens ?? result?.usage?.cached_input_tokens,
-  );
+  const cachedInputTokens = result?.usage?.input_tokens_details?.cached_tokens ?? result?.usage?.cached_input_tokens;
   const metric = {
     startedAt,
     sequence,
@@ -1322,7 +1321,7 @@ function appendRuntimeRequestMetric(state, {
     inputItemCount,
     inputCharacterCount,
     inputTokens: usage.inputTokens ?? null,
-    cachedInputTokens: Number.isFinite(cachedInputTokens) ? cachedInputTokens : null,
+    cachedInputTokens: safeOptionalUsage(cachedInputTokens),
     outputTokens: usage.outputTokens ?? null,
     totalTokens: usage.totalTokens ?? null,
     durationMs: Math.max(0, Math.min(24 * 60 * 60 * 1000, Math.floor(Number(durationMs) || 0))),
@@ -1353,7 +1352,7 @@ function parseToolArguments(value = "") {
 
 function sanitizeUsage(usage = {}) {
   if (!usage || typeof usage !== "object") return {};
-  const inputTokens = Number(usage.input_tokens ?? usage.prompt_tokens);
+  const inputTokens = safeOptionalUsage(usage.input_tokens ?? usage.prompt_tokens);
   const outputTokens = Number(usage.output_tokens ?? usage.completion_tokens);
   const totalTokens = Number(usage.total_tokens);
   return {
@@ -1506,6 +1505,7 @@ function safeRuntimeProviderDiagnostic(error, context = {}) {
 }
 
 function safeOptionalUsage(value) {
+  if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return null;
   const number = Number(value);
   return Number.isSafeInteger(number) && number >= 0 ? number : null;
 }

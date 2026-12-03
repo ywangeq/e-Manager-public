@@ -38,7 +38,8 @@ export function createOpsIncidentHandlers({
   const configuredTenantScope = token(tenantScope, "tenantScope");
 
   async function handle(req, res, url) {
-    const isKnownRoute = url.pathname === "/api/ops/model-request-analytics" || url.pathname === "/api/ops/runtime-task-analytics" ||
+    const qualityRoute = url.pathname === "/api/ops/model-request-quality";
+    const isKnownRoute = qualityRoute || url.pathname === "/api/ops/sessions" || url.pathname === "/api/ops/model-token-usage" || url.pathname === "/api/ops/model-request-analytics" || url.pathname === "/api/ops/runtime-task-analytics" ||
       url.pathname === "/api/ops/incidents" ||
       url.pathname === "/api/ops/incident-candidates" ||
       url.pathname === "/api/ops/runtime-task-summary" ||
@@ -58,6 +59,85 @@ export function createOpsIncidentHandlers({
         contractVersion: CONTRACT_VERSION,
       });
       return true;
+    }
+    if (req.method === "GET" && url.pathname === "/api/ops/sessions") {
+      const params = url.searchParams;
+      const asOf = new Date().toISOString();
+      let filters;
+      try {
+        const period = params.get("period") ?? "retained";
+        const basis = params.get("basis") ?? "activity";
+        if (!["activity", "submitted"].includes(basis)) throw new Error("invalid time basis");
+        const employeeId = optionalToken(params.get("employeeId"), "employeeId");
+        const channelId = optionalToken(params.get("channelId"), "channelId");
+        const sessionRef = params.get("sessionRef") || "";
+        if (sessionRef && (!/^[a-f0-9]{20}$/.test(sessionRef) || !employeeId || !channelId)) throw new Error("invalid session lookup");
+        const view = params.get("view") ?? "list";
+        const day = params.get("day") || "";
+        const coverage = params.get("coverage") || "";
+        const outcome = params.get("outcome") || "";
+        if (outcome && outcome !== "failed") throw new Error("invalid task outcome");
+        if (!["list", "overview", "employees"].includes(view) || (view === "employees" && sessionRef) || (view === "overview" && (sessionRef || day || coverage || outcome))) throw new Error("invalid session view");
+        if (day) opsAnalyticsWindow({ startDate: day, endDate: day, asOf });
+        if (coverage && !["reported", "not_requested", "unreported", "unknown"].includes(coverage)) throw new Error("invalid usage coverage");
+        filters = { employeeId, channelId, sessionRef, basis, view, day, coverage, outcome, provider: params.get("provider"),
+          since: period === "retained" ? null : opsAnalyticsWindow({ days: period, asOf }).since, until: asOf,
+          // Same default page and maximum as the employee Runtime task list.
+          offset: boundedInteger(params.get("offset"), 0, Number.MAX_SAFE_INTEGER, 0),
+          limit: boundedInteger(params.get("limit"), 1, 500, 50) };
+      } catch {
+        return sendJson(res, 400, { ok: false, error: "ops_analytics_filter_invalid" });
+      }
+      try {
+        const result = runtimeTaskRepository.readOpsSessions({ ...filters, tenantScope: configuredTenantScope,
+          reference: (parts) => opaqueReference(key, JSON.stringify(parts)) });
+        if (!result) return sendJson(res, 404, { ok: false, error: "ops_session_not_found" });
+        return sendJson(res, 200, { ok: true, contractVersion: "ops-session-monitor.v1",
+          offset: filters.offset, limit: filters.limit, ...result });
+      } catch {
+        return sendJson(res, 503, { ok: false, error: "ops_analytics_unavailable" });
+      }
+    }
+    if (req.method === "GET" && (qualityRoute || url.pathname === "/api/ops/model-token-usage")) {
+      const period = url.searchParams.get("period") ?? "retained";
+      const groupBy = url.searchParams.get("groupBy");
+      if (groupBy !== null && !(qualityRoute ? ["provider", "model"] : ["day"]).includes(groupBy)) {
+        return sendJson(res, 400, { ok: false, error: "ops_analytics_filter_invalid" });
+      }
+      const asOf = new Date().toISOString();
+      let since = null;
+      if (period !== "retained") {
+        try {
+          since = opsAnalyticsWindow({ days: period, asOf }).since;
+        } catch {
+          return sendJson(res, 400, { ok: false, error: "ops_analytics_filter_invalid" });
+        }
+      }
+      if (qualityRoute) {
+        const view = url.searchParams.get("view") ?? "summary";
+        const provider = url.searchParams.get("provider"), model = url.searchParams.get("model");
+        let offset, limit;
+        try {
+          if (!["summary", "failures"].includes(view) || (view === "failures" && provider === null)) throw new Error("invalid scope");
+          offset = boundedInteger(url.searchParams.get("offset"), 0, Number.MAX_SAFE_INTEGER, 0);
+          limit = boundedInteger(url.searchParams.get("limit"), 1, 500, 50);
+        } catch {
+          return sendJson(res, 400, { ok: false, error: "ops_analytics_filter_invalid" });
+        }
+        try {
+          const result = runtimeTaskRepository.readOpsModelRequestQuality({ tenantScope: configuredTenantScope, since, until: asOf,
+            provider, model, view, groupBy: groupBy ?? "provider", offset, limit });
+          return sendJson(res, 200, { ok: true, contractVersion: "ops-model-request-quality.v1", since, until: asOf, ...result });
+        } catch {
+          return sendJson(res, 503, { ok: false, error: "ops_analytics_unavailable" });
+        }
+      }
+      try {
+        const rows = runtimeTaskRepository.summarizeOpsModelTokenUsage({ tenantScope: configuredTenantScope, since, until: asOf, byDay: groupBy === "day" });
+        return sendJson(res, 200, { ok: true, contractVersion: "ops-model-token-usage.v1", since, until: asOf, rows });
+      } catch {
+        return sendJson(res, 503, { ok: false, error: "ops_analytics_unavailable" });
+      }
     }
     if (req.method === "GET" && url.pathname === "/api/ops/model-request-analytics") {
       let window, employeeId, windowMinutes;

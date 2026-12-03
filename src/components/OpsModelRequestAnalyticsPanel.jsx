@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { requestOpsModelRequestAnalytics } from "../lib/opsIncidents";
 import "../styles/ops-task-analytics.css";
+import OpsModelTokenUsagePanel from "./OpsModelTokenUsagePanel";
+import OpsTokenValue from "./OpsTokenValue";
 import OpsInteractiveChart from "./OpsInteractiveChart";
 import { modelChartSeries } from "../lib/opsChartOptions";
 
@@ -9,7 +11,7 @@ const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai"
 const time = (value) => new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(value));
 const interval = (value) => value ? `${time(value.start)}–${time(value.end)}` : "";
 
-export default function OpsModelRequestAnalyticsPanel({ employees = [] }) {
+export default function OpsModelRequestAnalyticsPanel({ employees = [], onSelectEmployee }) {
   const date = today(), days = 30;
   const group = useId();
   const [view, setView] = useState("employees");
@@ -39,7 +41,8 @@ export default function OpsModelRequestAnalyticsPanel({ employees = [] }) {
   const chartRows = view === "daily" ? dailyRows : comparisonRows;
   const categories = chartRows.map((row) => view === "daily" ? row.date : displayNames.get(row.employeeId) || row.employeeId);
   const selectDay = view === "daily" ? (day) => { setSelectedDate(day); setView("employees"); } : undefined;
-  return <section className="ops-analytics" aria-label="模型请求峰值">
+  return <section className="ops-analytics" aria-label="模型调用统计">
+    <OpsModelTokenUsagePanel names={names} onSelectEmployee={onSelectEmployee} />
     <div className="panel">
       <div className="panel-head">
         <div><p className="eyebrow">Model requests</p><h2>模型请求峰值与上下文</h2></div>
@@ -68,8 +71,8 @@ export default function OpsModelRequestAnalyticsPanel({ employees = [] }) {
           <td>{displayNames.get(row.employeeId) || row.employeeId}</td>
           <td><strong>{row.requestCount ? `${number(row.requestMax)} 次` : "无调用"}</strong><small>{interval(row.requestPeak)}</small></td>
           <td>{row.requestCount ? `${number(row.requestMedian)} 次` : "无调用"}<small>{number(row.activeWindowCount)} 个活跃窗口</small></td>
-          <td><strong>{row.inputAverageMax == null ? "暂无" : `${number(row.inputAverageMax)} Token`}</strong><small>{interval(row.inputAveragePeak)}</small></td>
-          <td>{row.inputAverageMedian == null ? "暂无" : `${number(row.inputAverageMedian)} Token`}</td>
+          <td><strong>{row.inputAverageMax == null ? "暂无" : <><OpsTokenValue value={row.inputAverageMax} /> Token</>}</strong><small>{interval(row.inputAveragePeak)}</small></td>
+          <td>{row.inputAverageMedian == null ? "暂无" : <><OpsTokenValue value={row.inputAverageMedian} /> Token</>}</td>
           <td><span>Token {number(row.tokenSampleCount)} / {number(row.requestCount)} 次</span><small>{row.estimatedRequestCount ? `历史估算时间 ${number(row.estimatedRequestCount)} 次` : row.requestCount ? "真实调用时间" : "无调用"}</small></td>
         </tr>)}</tbody>
       </table></div> : null}

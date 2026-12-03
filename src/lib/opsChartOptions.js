@@ -1,5 +1,10 @@
 const number = (value) => value == null ? "暂无" : value.toLocaleString("zh-CN", { maximumFractionDigits: 1 });
 
+export function formatOpsTokens(value) {
+  if (value == null) return "—";
+  return value >= 1000 ? number(value / 1000) + "k" : number(value);
+}
+
 export function opsChartVisibleRange(categories, zoom = {}) {
   if (!categories.length) return null;
   const last = categories.length - 1;
@@ -23,12 +28,12 @@ export function buildOpsChartOption({ categories, series, unit = "次", timeline
     tooltip: { trigger: "axis", confine: true, axisPointer: { type: "shadow" }, valueFormatter: (value) => `${number(value)} ${unit}` },
     grid: { left: 68, right: 24, top: 65, bottom: 85 },
     xAxis: { type: "category", data: categories, axisLine: { lineStyle: { color: "#dce4ed" } }, axisTick: { show: false }, axisLabel: { color: "#66788b", interval: timeline ? "auto" : 0, showMinLabel: true, showMaxLabel: true, formatter: (value) => timeline ? value.slice(5) : value.length > 9 ? `${value.slice(0, 8)}…` : value } },
-    yAxis: { type: "value", name: unit, min: 0, minInterval: unit === "次" ? 1 : undefined, axisLabel: { color: "#66788b" }, splitLine: { lineStyle: { color: "#edf1f5" } } },
+    yAxis: { type: "value", name: unit, min: 0, minInterval: unit === "次" ? 1 : undefined, axisLabel: { color: "#66788b", ...(unit === "Token" && { formatter: formatOpsTokens }) }, splitLine: { lineStyle: { color: "#edf1f5" } } },
     dataZoom: [
       { type: "slider", start, end, bottom: 12, height: 24, borderColor: "#dce4ed", fillerColor: "rgba(57,124,246,.12)", handleSize: "115%", brushSelect: false },
       { type: "inside", start, end, zoomOnMouseWheel: "ctrl", moveOnMouseWheel: true, moveOnMouseMove: true },
     ],
-    series: series.map((item) => ({ ...item, ...(item.type === "line" ? { smooth: 0.35, smoothMonotone: "x" } : {}), barMaxWidth: 32, barGap: "20%", emphasis: { focus: "series" }, lineStyle: { width: 2 }, symbolSize: 5 })),
+    series: series.map((item) => ({ ...item, ...(item.type === "line" ? { smooth: item.smooth ?? 0.35, smoothMonotone: "x" } : {}), barMaxWidth: 32, barGap: "20%", emphasis: { focus: "series" }, lineStyle: { width: 2 }, symbolSize: 5 })),
   };
 }
 

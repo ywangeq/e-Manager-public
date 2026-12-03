@@ -69,3 +69,15 @@ export function requestOpsModelRequestAnalytics({ days = 7, endDate = "", employ
   if (employeeId) params.set("employeeId", employeeId);
   return opsRequest(`/api/ops/model-request-analytics?${params}`);
 }
+
+export function requestOpsModelTokenUsage(period) {
+  return opsRequest(`/api/ops/model-token-usage?groupBy=day&period=${encodeURIComponent(period)}`);
+}
+
+export function requestOpsModelRequestQuality(query) {
+  return opsRequest(`/api/ops/model-request-quality?${query}`);
+}
+
+export function requestOpsSessions(params) {
+  return opsRequest(`/api/ops/sessions?${params}`);
+}

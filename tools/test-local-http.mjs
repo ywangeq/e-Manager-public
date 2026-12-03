@@ -65,6 +65,15 @@ test("isolated Center login, authorization, empty catalogs and logout", async ()
       assert.equal(r.status, 200, route);
       assert.deepEqual((await r.json())[field], [], route);
     }
+    for (const [route, field] of [
+      ["sessions?view=employees", "employees"], ["model-token-usage", "rows"], ["model-request-quality", "rows"],
+    ]) {
+      const endpoint = `${origin}/api/ops/${route}`;
+      assert.equal((await fetch(endpoint)).status, 401, route);
+      const result = await fetch(endpoint, { headers: { Cookie: cookie } });
+      assert.equal(result.status, 200, route);
+      assert.deepEqual((await result.json())[field], [], route);
+    }
     assert.equal((await fetch(`${origin}/api/auth/sso/start`)).status, 503);
     assert.equal((await fetch(`${origin}/api/auth/logout`, { method: "POST", headers: { Cookie: cookie } })).status, 200);
     assert.equal((await fetch(`${origin}/api/me`, { headers: { Cookie: cookie } })).status, 401);
