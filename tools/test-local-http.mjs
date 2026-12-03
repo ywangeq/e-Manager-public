@@ -66,7 +66,8 @@ test("isolated Center login, authorization, empty catalogs and logout", async ()
       assert.deepEqual((await r.json())[field], [], route);
     }
     for (const [route, field] of [
-      ["sessions?view=employees", "employees"], ["model-token-usage", "rows"], ["model-request-quality", "rows"],
+      ["sessions?view=employees", "employees"], ["sessions?scope=allTasks", "activities"],
+      ["sessions?scope=allTasks&view=standalone&employeeId=fixture&channelId=trigger", "tasks"], ["model-token-usage", "rows"], ["model-request-quality", "rows"],
     ]) {
       const endpoint = `${origin}/api/ops/${route}`;
       assert.equal((await fetch(endpoint)).status, 401, route);

@@ -1,6 +1,6 @@
 # Local installation — public 1.3 source preview
 
-The current source preview includes administrator-only Provider usage and employee-grouped session monitoring. Fresh installations show empty results. Verified the Center build, the six local installation and HTTP checks, and the synthetic session grouping test. [Operations monitoring update](source-update-2026-12-03.md)
+The current source preview includes administrator-only Provider usage and employee activity across all Runtime tasks, with distinct chat session counts and standalone task detail. Fresh installations show empty results. Verified the Center build, the six local installation and HTTP checks, and the synthetic session grouping test. [Operations monitoring update](source-update-2026-12-03.md)
 
 
 The current branch is source preview `1.3.0-next.0`, with Group Studio `3.0.0-beta.124`. This is not a new binary release: published v1.2.0 installers and video remain unchanged. See [source update and validation](source-update-2026-10-28.md).

@@ -38,7 +38,7 @@ export default function OpsSessionCharts({ data, basis, day, coverage, outcome, 
         </select></label>
     </div>
     {rows.length ? <div className="ops-session-chart-pair">
-      <section><h4>每日会话数</h4><OpsInteractiveChart timeline selectByAxis group={group} categories={dates} series={sessions}
+      <section><h4>每日聊天会话数</h4><OpsInteractiveChart timeline selectByAxis group={group} categories={dates} series={sessions}
         initialRange={range} label="每日有任务的去重会话数" unit="个" onSelect={onDay} /></section>
       <section><div className="ops-analytics-toolbar"><h4>每日任务量</h4>
         <button className="ghost-action ops-session-action" type="button" aria-pressed={failedOnly} onClick={() => onOutcome(failedOnly ? "" : "failed")}>
@@ -46,7 +46,7 @@ export default function OpsSessionCharts({ data, basis, day, coverage, outcome, 
         </button></div><OpsInteractiveChart timeline selectByAxis group={group} categories={dates} series={tasks}
         initialRange={range} label="每日任务数，点击红色柱段查看失败任务" unit="项"
         onSelect={(date) => onTaskDay(date, "")} onSeriesSelect={(date, id) => onTaskDay(date, id === "failed" ? "failed" : "")} /></section>
-    </div> : <p className="ops-analytics-empty">所选范围暂无会话活动。</p>}
+    </div> : <p className="ops-analytics-empty">所选范围暂无任务活动。</p>}
     <div className="ops-analytics-toolbar"><h3>Token 用量覆盖</h3><span>{day || "所选时段"} · {total.toLocaleString("zh-CN")} 项{failedOnly ? "失败任务" : "任务"}</span></div>
     {total > 0 && <div className="ops-session-coverage-bar" aria-label="按任务数占比">
       {Object.entries(counts).filter(([, n]) => n > 0).map(([key, n]) => <button key={key}

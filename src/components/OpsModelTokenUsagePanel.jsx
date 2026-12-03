@@ -139,7 +139,7 @@ export default function OpsModelTokenUsagePanel({ names, onSelectEmployee }) {
           period={period} provider={selection} modelDetail={modelDetail} names={names} />
           : <UsageTable rows={modelDetail ? models : providerTotals} />}
       </section>
-      <p className="ops-boundary-note">缓存输入已包含在输入 Token 中。每项任务只统计一次累计用量。员工排行包含所有有模型记录的任务，点击员工可查看其中已关联的会话。“—”表示缺少用量记录。</p>
+      <p className="ops-boundary-note">缓存输入已包含在输入 Token 中。每项任务只统计一次累计用量。员工排行包含所有有模型记录的任务，点击员工可查看相同筛选范围内的聊天和非会话任务。“—”表示缺少用量记录。</p>
     </>}
   </div>;
 }

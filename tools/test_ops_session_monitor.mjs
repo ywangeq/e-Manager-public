@@ -176,5 +176,39 @@ for (const filter of [{}, { day: "2026-12-03", outcome: "failed" }, { provider: 
 assert.equal(read({ view: "employees", employeeId: "e1", provider: "p" }).employees[0].sessionCount, 1);
 assert.equal(read({ view: "employees", tenantScope: "absent" }).employees.length, 0);
 assert.doesNotMatch(JSON.stringify(employees), /internal-session|private-|sessionRef/);
+// Standalone work can have an internal session id without being a chat.
+const employee = "event-worker";
+for (const [id, status] of [["approval-one", "failed"], ["approval-two", "failed"], ["approval-three", "completed"]]) {
+  task(id, { employee, channel: "trigger", kind: "artifact_ref", session: "internal-link", status });
+}
+evidence.run("a", "approval-three", "p", 4, 3, 7);
+task("scheduled", { employee, channel: "schedule", kind: "artifact_ref", session: null, status: "waiting" });
+task("chat", { employee });
+task("foreign-approval", { employee, channel: "trigger", kind: "artifact_ref", tenant: "b" });
+const all = { scope: "allTasks", employeeId: employee };
+const activity = read(all);
+assert.deepEqual(activity.counts, { matched: 1, tasks: 5, running: 0, waiting: 1, withFailures: 2 });
+assert.equal(activity.activities.length, 3);
+assert.equal(read({ employeeId: employee }).counts.tasks, 1);
+const totals = read({ ...all, view: "employees" }).employees[0];
+assert.equal(totals.standaloneTasks, 4);
+assert.equal(totals.sessionCount, 1);
+assert.equal(totals.totalTokens, 7);
+const daily = read({ ...all, view: "overview" }).daily[0];
+assert.deepEqual([daily.tasks, daily.sessions, daily.failed], [5, 1, 2]);
+const isolated = { ...all, channelId: "trigger", day: "2026-12-03", outcome: "failed" };
+assert.equal(read(isolated).counts.matched, 0);
+const first = read({ ...isolated, view: "standalone", limit: 1 });
+assert.ok(first.hasMore);
+const next = read({ ...isolated, view: "standalone", limit: 1, offset: 1 });
+assert.equal(next.hasMore, false);
+assert.notEqual(first.tasks[0].taskRef, next.tasks[0].taskRef);
+assert.ok([first, next].every(p => p.tasks[0].status === "failed"));
+assert.doesNotMatch(JSON.stringify([activity, first, next]), /approval-one|internal-link/);
+const tokenDetail = read({ ...all, channelId: "trigger", provider: "p", coverage: "reported", view: "standalone" });
+assert.deepEqual(tokenDetail.tasks.map(t => t.totalTokens), [7]);
+assert.equal(read({ ...all, channelId: "desktop", view: "standalone" }).tasks.length, 0);
+const expected = db.prepare("SELECT count(*) AS n FROM execution_tasks WHERE tenant_scope = 'a'").get().n;
+assert.equal(read({ scope: "allTasks", view: "employees" }).counts.tasks, expected);
 db.close();
 console.log("Ops session grouping, usage coverage, scoped drilldown and pagination passed");

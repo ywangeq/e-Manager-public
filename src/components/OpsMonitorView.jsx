@@ -1013,7 +1013,7 @@ export default function OpsMonitorView({ session, employees = digitalEmployees, 
       description: "Token 用量 / 请求峰值",
       detail: "5 / 10 分钟活跃窗口",
     },
-    { id: "sessions", icon: MessagesSquare, label: "会话", description: "会话任务 / Token 用量" },
+    { id: "sessions", icon: MessagesSquare, label: "员工活动", description: "全部任务 / 聊天会话 / Token 用量" },
     {
       id: "employees",
       icon: UsersRound,

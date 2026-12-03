@@ -9,7 +9,7 @@ const statuses = {
   queued: "排队中", running: "运行中", waiting: "等待中", completed: "已完成", failed: "失败",
   blocked: "已阻断", rejected: "已拒绝", canceled: "已取消", timed_out: "超时", lost: "已失联",
 };
-const channels = { management_console: "管理台", desktop: "桌面端", feishu: "飞书" };
+const channels = { management_console: "管理台", desktop: "桌面端", feishu: "飞书", trigger: "事件触发", schedule: "定时任务" };
 const count = (value) => value == null ? "—" : value.toLocaleString("zh-CN");
 const date = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short", hour12: false });
 const time = (value) => value ? date.format(new Date(value)) : "—";
@@ -22,7 +22,7 @@ function tokenValue(value, modelCallState) {
 }
 
 function useSessionPage(filters, offset, revision) {
-  const params = new URLSearchParams({ offset });
+  const params = new URLSearchParams({ offset, scope: "allTasks" });
   for (const [name, value] of Object.entries(filters || {})) {
     if (value != null) params.set(name, value);
   }
@@ -65,7 +65,7 @@ function SessionTasks({ filters, revision }) {
   const [offset, setOffset] = useState(0);
   const result = useSessionPage(filters, offset, revision);
   const data = result?.data;
-  return <section className="ops-session-detail" aria-label="会话任务">
+  return <section className="ops-session-detail" aria-label="活动任务">
     <h3>任务明细</h3><PageStatus result={result} />
     {data && <><ol className="ops-session-tasks">{data.tasks.map((task) =>
       <li key={task.taskRef}>
@@ -80,17 +80,24 @@ function SessionTasks({ filters, revision }) {
   </section>;
 }
 
-function SessionTable({ sessions, names, outcome, onOpen, inGroup = false }) {
+function activityName(row) {
+  if (row.sessionRef) return `会话 ${row.sessionRef.slice(0, 8)}`;
+  return `${channels[row.channelId] || row.channelId} · 非会话任务`;
+}
+
+function ActivityTable({ activities, names, outcome, onOpen, inGroup = false }) {
   return <table>
-      <thead><tr>{[inGroup ? "会话" : "员工 / 会话", "渠道", "最近活动", outcome ? "最近失败状态" : "最近任务状态", "任务 / 调用次数", "已记录总 Token"].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-      <tbody>{sessions.map((row) => <tr key={row.sessionRef}>
-        <th scope="row"><button className="ops-session-link" type="button" id={"ops-session-" + row.sessionRef}
+      <thead><tr>{[inGroup ? "活动" : "员工 / 活动", "渠道", "最近活动", outcome ? "最近失败状态" : "最近任务状态", "任务 / 调用次数", "已记录总 Token"].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
+      <tbody>{activities.map((row) => {
+        const key = row.sessionRef || `standalone-${row.employeeId}-${row.channelId}`;
+        return <tr key={key}>
+        <th scope="row"><button className="ops-session-link" type="button" id={"ops-session-" + key}
           onClick={(e) => onOpen(row, e.currentTarget.id)}>
-          {inGroup ? `会话 ${row.sessionRef.slice(0, 8)} →` : <>{names.get(row.employeeId) || row.employeeId}<small>会话 {row.sessionRef.slice(0, 8)} →</small></>}</button></th>
+          {inGroup ? activityName(row) + " →" : <>{names.get(row.employeeId) || row.employeeId}<small>{activityName(row)} →</small></>}</button></th>
         <td>{channels[row.channelId] || row.channelId}</td><td>{time(row.lastActivityAt)}</td>
         <td><Status value={row.latestStatus} /></td><td>{count(row.taskCount)} 项 / {count(row.requestCount)} 次</td>
         <td><strong>{tokenValue(row.totalTokens, row.modelCallState)}</strong><small>{row.reportedTasks} / {row.taskCount} 项有用量</small></td>
-      </tr>)}</tbody>
+      </tr>; })}</tbody>
     </table>;
 }
 
@@ -131,7 +138,7 @@ export default function OpsSessionMonitorPanel({ employees, initial }) {
   }, [selected]);
   const data = result?.data;
   const names = new Map(employees.map((employee) => [employee.id, employee.name || employee.id]));
-  const options = new Set([...names.keys(), ...[filters.employeeId, ...(data?.employees || data?.sessions || []).map((row) => row.employeeId)].filter(Boolean)]);
+  const options = new Set([...names.keys(), ...[filters.employeeId, ...(data?.employees || data?.activities || []).map((row) => row.employeeId)].filter(Boolean)]);
   const setFilter = (field, value) => {
     setFilters({ ...filters, [field]: value });
     resetList();
@@ -143,24 +150,24 @@ export default function OpsSessionMonitorPanel({ employees, initial }) {
   const refreshButton = <button className="ghost-action ops-session-action" type="button" onClick={() => setRevision((v) => v + 1)}>
     <RefreshCw size={14} aria-hidden="true" />刷新
   </button>;
-  if (selected) return <section className="panel ops-token-usage" aria-label="会话详情">
+  if (selected) return <section className="panel ops-token-usage" aria-label="员工活动详情">
     <div className="ops-analytics-toolbar">
-      <button className="ops-session-link" type="button" onClick={() => setSelected(null)}>← 返回会话列表</button>
+      <button className="ops-session-link" type="button" onClick={() => setSelected(null)}>← 返回活动列表</button>
       {refreshButton}
     </div>
-    <div className="panel-head"><div><h2 tabIndex={-1} ref={detailHeading}>{names.get(selected.employeeId) || selected.employeeId}的会话</h2>
-      <small>{channels[selected.channelId] || selected.channelId} · 会话 {selected.sessionRef.slice(0, 8)}{scopeLabel && " · " + scopeLabel}</small>
+    <div className="panel-head"><div><h2 tabIndex={-1} ref={detailHeading}>{names.get(selected.employeeId) || selected.employeeId}的任务</h2>
+      <small>{activityName(selected)}{scopeLabel && " · " + scopeLabel}</small>
     </div></div>
-    <SessionTasks filters={{ ...scoped, employeeId: selected.employeeId, channelId: selected.channelId, sessionRef: selected.sessionRef }} revision={revision} />
+    <SessionTasks filters={{ ...scoped, employeeId: selected.employeeId, channelId: selected.channelId, ...(selected.sessionRef ? { sessionRef: selected.sessionRef } : { view: "standalone" }) }} revision={revision} />
   </section>;
-  return <section className="panel ops-token-usage" aria-label="会话监控">
-    <div className="panel-head"><h2>会话监控</h2>{refreshButton}</div>
+  return <section className="panel ops-token-usage" aria-label="员工活动">
+    <div className="panel-head"><h2>员工活动</h2>{refreshButton}</div>
     <div className="ops-analytics-filters">
       <label>员工<select aria-label="员工" value={filters.employeeId} onChange={(e) => setFilter("employeeId", e.target.value)}>
         <option value="">全部员工</option>{[...options].map((id) => <option key={id} value={id}>{names.get(id) || id}</option>)}</select></label>
       <label>渠道<select aria-label="渠道" value={filters.channelId} onChange={(e) => setFilter("channelId", e.target.value)}>
         <option value="">全部渠道</option>{Object.entries(channels).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-      <label>{filters.basis === "submitted" ? "任务提交时间" : "任务活动时间"}<select aria-label="会话时间范围" value={filters.period} onChange={(e) => setFilter("period", e.target.value)}>
+      <label>{filters.basis === "submitted" ? "任务提交时间" : "任务活动时间"}<select aria-label="任务时间范围" value={filters.period} onChange={(e) => setFilter("period", e.target.value)}>
         <option value="retained">全部留存</option><option value="7">近 7 天</option><option value="30">近 30 天</option>
       </select></label>
       {filters.provider != null && <button type="button" onClick={() => setFilter("provider", null)}>清除 Provider 筛选 · {filters.provider || "未记录供应商"} ×</button>}
@@ -172,30 +179,30 @@ export default function OpsSessionMonitorPanel({ employees, initial }) {
         if (nextOutcome === "failed") listHeading.current?.focus();
       }} onOutcome={(value) => { setOutcome(value); resetList(); }}
       onDay={(value) => { setDay(value); resetList(); }} onCoverage={(value) => { setCoverage(value); resetList(); }} />}
-    <div className="ops-analytics-toolbar"><h3 tabIndex={-1} ref={listHeading}>会话列表</h3>
-      <span>{result?.data && `${grouped ? (data.employeeCount ?? 0) + " 位员工 · " : ""}${result.data.counts?.matched ?? 0} 个会话${outcome ? ` · ${result.data.counts?.tasks ?? 0} 项失败任务` : ""}`}{scopeLabel && " · " + scopeLabel}</span>
+    <div className="ops-analytics-toolbar"><h3 tabIndex={-1} ref={listHeading}>活动列表</h3>
+      <span>{result?.data && `${grouped ? (data.employeeCount ?? 0) + " 位员工 · " : ""}${count(data.counts?.tasks ?? 0)} 项${outcome ? "失败任务" : "任务"} · ${count(data.counts?.matched ?? 0)} 个聊天会话`}{scopeLabel && " · " + scopeLabel}</span>
       {(day || coverage || outcome) && <button type="button" onClick={() => { setDay(""); setCoverage(""); setOutcome(""); resetList(); }}>清除图表筛选</button>}
     </div>
-    {data?.counts && !outcome && <p className="ops-boundary-note">有运行中任务 {count(data.counts.running)} · 有排队或等待任务 {count(data.counts.waiting)} · 有失败任务 {count(data.counts.withFailures)}</p>}
+    {data?.counts && !outcome && <p className="ops-boundary-note">运行中 {count(data.counts.running)} · 排队或等待 {count(data.counts.waiting)} · 失败 {count(data.counts.withFailures)}</p>}
     <PageStatus result={result} />
-    {data && <>{(grouped ? data.employees : data.sessions).length > 0 ? <div className="table-wrap ops-session-table" role="region" aria-label="会话列表" tabIndex={0}>
+    {data && <>{(grouped ? data.employees : data.activities).length > 0 ? <div className="table-wrap ops-session-table" role="region" aria-label="活动列表" tabIndex={0}>
       {grouped ? <table className="ops-session-group-table"><thead><tr>
-        {["员工", "会话数", "任务数", "用量未上报（项）", "用量未知（项）", "已记录总 Token", "最近活动"].map((label) => <th key={label} scope="col">{label}</th>)}
+        {["员工", "聊天会话数", "全部任务", "非会话任务", "用量未上报（项）", "用量未知（项）", "已记录总 Token", "最近活动"].map((label) => <th key={label} scope="col">{label}</th>)}
       </tr></thead><tbody>{data.employees.map((row) => {
         const open = expanded === row.employeeId;
         return <Fragment key={row.employeeId}><tr>
           <th scope="row"><button type="button" className="ops-session-link" aria-expanded={open}
             onClick={() => { setExpanded(open ? "" : row.employeeId); setChildOffset(0); }}>
             <span aria-hidden="true">{open ? "▾" : "▸"} </span>{names.get(row.employeeId) || row.employeeId}</button></th>
-          <td>{count(row.sessionCount)}</td><td>{count(row.taskCount)}</td><td>{count(row.unreportedTasks)}</td><td>{count(row.unknownTasks)}</td>
+          <td>{count(row.sessionCount)}</td><td>{count(row.taskCount)}</td><td>{count(row.standaloneTasks)}</td><td>{count(row.unreportedTasks)}</td><td>{count(row.unknownTasks)}</td>
           <td>{tokenValue(row.totalTokens, row.modelCallState)}<small>{row.reportedTasks} / {row.taskCount} 项有用量</small></td><td>{time(row.lastActivityAt)}</td>
-        </tr>{open && <tr><td className="ops-session-group-content" colSpan={7}>
+        </tr>{open && <tr><td className="ops-session-group-content" colSpan={8}>
           <PageStatus result={child} />
-          {child?.data && <><SessionTable inGroup sessions={child.data.sessions} names={names} outcome={outcome} onOpen={openSession} />
+          {child?.data && <><ActivityTable inGroup activities={child.data.activities} names={names} outcome={outcome} onOpen={openSession} />
             <Pager data={child.data} offset={childOffset} setOffset={setChildOffset} /></>}
         </td></tr>}</Fragment>;
-      })}</tbody></table> : <SessionTable sessions={data.sessions} names={names} outcome={outcome} onOpen={openSession} />}
-    </div> : <p className="ops-analytics-empty">当前筛选下没有已关联的会话任务。</p>}
+      })}</tbody></table> : <ActivityTable activities={data.activities} names={names} outcome={outcome} onOpen={openSession} />}
+    </div> : <p className="ops-analytics-empty">当前筛选下没有任务。</p>}
     <Pager data={data} offset={offset} setOffset={resetList} /></>}
   </section>;
 }

@@ -33,10 +33,12 @@ function modelCallState(called) {
 
 export function createOpsSessionMonitorReader(database) {
   return function read({ tenantScope, employeeId, channelId, provider, basis, since, until,
-    sessionRef, offset, limit, reference, view, day, coverage, outcome }) {
+    sessionRef, offset, limit, reference, view, day, coverage, outcome, scope }) {
     const dateColumn = basis === "submitted" ? "t.created_at" : "t.updated_at";
-    const filters = [`t.tenant_scope = ?`, "t.execution_input_kind = 'transcript_entry'",
-      "t.session_id IS NOT NULL", "t.session_id <> ''", `${dateColumn} <= ?`];
+    const allTasks = scope === "allTasks";
+    const conversation = "t.execution_input_kind = 'transcript_entry' AND nullif(t.session_id, '') IS NOT NULL";
+    const filters = ["t.tenant_scope = ?", `${dateColumn} <= ?`];
+    if (!allTasks) filters.push(conversation);
     const params = [tenantScope, until];
     if (since) { filters.push(`${dateColumn} >= ?`); params.push(since); }
     if (employeeId) { filters.push("t.employee_id = ?"); params.push(employeeId); }
@@ -45,7 +47,7 @@ export function createOpsSessionMonitorReader(database) {
     const from = `FROM execution_tasks t LEFT JOIN execution_task_runtime_evidence e
       ON e.tenant_scope = t.tenant_scope AND e.task_id = t.task_id WHERE ${filters.join(" AND ")}`;
     const cohort = `WITH measured AS (
-      SELECT t.employee_id, t.channel_id, t.session_id, t.task_id, t.status, t.enqueue_seq,
+      SELECT t.employee_id, t.channel_id, CASE WHEN ${conversation} THEN t.session_id END AS session_id, t.task_id, t.status, t.enqueue_seq,
         t.created_at, t.updated_at, t.started_at, t.finished_at, e.provider, e.model,
         e.total_tokens, e.input_tokens, e.output_tokens, e.request_count, ${modelCalledSql} AS called,
         date(${dateColumn}, '+8 hours') AS day
@@ -59,7 +61,7 @@ export function createOpsSessionMonitorReader(database) {
       const rows = database.prepare(`${cohort}, session_days AS (
         SELECT *, row_number() OVER (PARTITION BY day, employee_id, channel_id, session_id) AS sessionRow
         FROM cohort
-      ) SELECT day, sum(sessionRow = 1) AS sessions, count(*) AS tasks, sum(${failedTaskSql}) AS failed,
+      ) SELECT day, sum(sessionRow = 1 AND session_id IS NOT NULL) AS sessions, count(*) AS tasks, sum(${failedTaskSql}) AS failed,
         ${coverageKeys.map((key) => `sum(coverage = '${key}') AS ${key},
           sum(coverage = '${key}' AND ${failedTaskSql}) AS failed_${key}`).join(", ")}
         FROM session_days GROUP BY day ORDER BY day`).all(...params);
@@ -76,20 +78,28 @@ export function createOpsSessionMonitorReader(database) {
     const selected = `FROM cohort${selection.length ? " WHERE " + selection.join(" AND ") : ""}`;
     const refFor = (id, employee, channel) => reference(["session", tenantScope, employee, channel, id]);
 
-    if (sessionRef) {
-      // Resolve within the selected employee/channel and same authorized cohort.
-      const groups = database.prepare(`${cohort} SELECT DISTINCT session_id ${selected}`).iterate(...params);
-      let sessionId;
-      for (const group of groups) {
-        if (refFor(group.session_id, employeeId, channelId) === sessionRef) { sessionId = group.session_id; break; }
+    if (sessionRef || view === "standalone") {
+      let detailClause = "session_id IS NULL";
+      const detailParams = [...params];
+      if (sessionRef) {
+        const groups = database.prepare(`${cohort} SELECT DISTINCT session_id ${selected}`).iterate(...params);
+        let sessionId;
+        for (const group of groups) {
+          if (group.session_id && refFor(group.session_id, employeeId, channelId) === sessionRef) {
+            sessionId = group.session_id;
+            break;
+          }
+        }
+        if (!sessionId) return null;
+        detailClause = "session_id = ?";
+        detailParams.push(sessionId);
       }
-      if (!sessionId) return null;
       const rows = database.prepare(`${cohort} SELECT task_id, status, created_at AS createdAt,
         started_at AS startedAt, finished_at AS finishedAt, provider, model,
         called, request_count AS requestCount, input_tokens AS inputTokens,
         output_tokens AS outputTokens, total_tokens AS totalTokens
-        ${selected} ${selection.length ? "AND" : "WHERE"} session_id = ? ORDER BY created_at DESC, enqueue_seq DESC LIMIT ? OFFSET ?`)
-        .all(...params, sessionId, limit + 1, offset);
+        ${selected} ${selection.length ? "AND" : "WHERE"} ${detailClause} ORDER BY created_at DESC, enqueue_seq DESC LIMIT ? OFFSET ?`)
+        .all(...detailParams, limit + 1, offset);
       const tasks = rows.slice(0, limit).map(({ task_id, called, ...task }) => ({
         ...task, modelCallState: modelCallState(called), taskRef: reference(["session-task", tenantScope, task_id]),
       }));
@@ -108,11 +118,12 @@ export function createOpsSessionMonitorReader(database) {
         sum(request_count) AS requestCount, sum(total_tokens) AS totalTokens,
         CASE WHEN count(called) = count(*) THEN max(called) END AS called
       FROM ranked GROUP BY employee_id, channel_id, session_id
-    ), counted AS (SELECT *, count(*) OVER () AS matched, sum(taskCount) OVER () AS matchedTasks, sum(runningTasks > 0) OVER () AS runningSessions,
-      sum(waitingTasks > 0) OVER () AS waitingSessions, sum(failedTasks > 0) OVER () AS failedSessions
+    ), counted AS (SELECT *, count(session_id) OVER () AS matched, sum(taskCount) OVER () AS matchedTasks, sum(${allTasks ? "runningTasks" : "runningTasks > 0"}) OVER () AS runningSessions,
+      sum(${allTasks ? "waitingTasks" : "waitingTasks > 0"}) OVER () AS waitingSessions, sum(${allTasks ? "failedTasks" : "failedTasks > 0"}) OVER () AS failedSessions
       FROM sessions)`;
     const grouped = view === "employees";
-    const projection = grouped ? `SELECT employeeId, max(lastActivityAt) AS lastActivityAt, count(*) AS sessionCount,
+    const projection = grouped ? `SELECT employeeId, max(lastActivityAt) AS lastActivityAt, count(session_id) AS sessionCount,
+      ${allTasks ? "sum(CASE WHEN session_id IS NULL THEN taskCount ELSE 0 END) AS standaloneTasks," : ""}
       sum(taskCount) AS taskCount, sum(totalTokens) AS totalTokens, sum(reportedTasks) AS reportedTasks,
       sum(unreportedTasks) AS unreportedTasks, sum(unknownTasks) AS unknownTasks,
       CASE WHEN count(called) = count(*) THEN max(called) END AS called,
@@ -128,9 +139,9 @@ export function createOpsSessionMonitorReader(database) {
     const items = rows.slice(0, limit).map(({ session_id, called, matched, matchedTasks, runningSessions,
       waitingSessions, failedSessions, employeeCount, ...row }) => ({
       ...row, modelCallState: modelCallState(called),
-      ...(grouped ? {} : { sessionRef: refFor(session_id, row.employeeId, row.channelId) }),
+      ...(grouped ? {} : { sessionRef: session_id ? refFor(session_id, row.employeeId, row.channelId) : null }),
     }));
     if (grouped) return { employees: items, employeeCount: first?.employeeCount ?? 0, counts, hasMore: rows.length > limit };
-    return { sessions: items, counts, hasMore: rows.length > limit };
+    return { [allTasks ? "activities" : "sessions"]: items, counts, hasMore: rows.length > limit };
   };
 }

@@ -73,14 +73,17 @@ export function createOpsIncidentHandlers({
         const sessionRef = params.get("sessionRef") || "";
         if (sessionRef && (!/^[a-f0-9]{20}$/.test(sessionRef) || !employeeId || !channelId)) throw new Error("invalid session lookup");
         const view = params.get("view") ?? "list";
+        const scope = params.get("scope") ?? "conversations";
+        if (!["allTasks", "conversations"].includes(scope)) throw new Error("invalid task scope");
+        if (view === "standalone" && (scope !== "allTasks" || sessionRef || !employeeId || !channelId)) throw new Error("invalid standalone lookup");
         const day = params.get("day") || "";
         const coverage = params.get("coverage") || "";
         const outcome = params.get("outcome") || "";
         if (outcome && outcome !== "failed") throw new Error("invalid task outcome");
-        if (!["list", "overview", "employees"].includes(view) || (view === "employees" && sessionRef) || (view === "overview" && (sessionRef || day || coverage || outcome))) throw new Error("invalid session view");
+        if (!["list", "overview", "employees", "standalone"].includes(view) || (view === "employees" && sessionRef) || (view === "overview" && (sessionRef || day || coverage || outcome))) throw new Error("invalid session view");
         if (day) opsAnalyticsWindow({ startDate: day, endDate: day, asOf });
         if (coverage && !["reported", "not_requested", "unreported", "unknown"].includes(coverage)) throw new Error("invalid usage coverage");
-        filters = { employeeId, channelId, sessionRef, basis, view, day, coverage, outcome, provider: params.get("provider"),
+        filters = { employeeId, channelId, sessionRef, scope, basis, view, day, coverage, outcome, provider: params.get("provider"),
           since: period === "retained" ? null : opsAnalyticsWindow({ days: period, asOf }).since, until: asOf,
           // Same default page and maximum as the employee Runtime task list.
           offset: boundedInteger(params.get("offset"), 0, Number.MAX_SAFE_INTEGER, 0),
