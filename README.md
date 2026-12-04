@@ -79,7 +79,7 @@ https://github.com/user-attachments/assets/98960b7e-163d-4559-9891-6ba46e070ee5
 | 运维与问题诊断 | 按员工追任务、按模型查 Token 与请求质量，区分失败、超时和失联，从异常候选查看问题档案 | `GET /api/ops/model-token-usage` · `GET /api/ops/incident-candidates` |
 | 设备、远程资源与桌面分发 | 登记并探测远程或集群资源，绑定给指定员工；Desktop 可以查询发行版本和下载相应安装包 | `GET /api/runtime-infrastructure` · `GET /api/desktop-releases/latest` |
 
-**与 OpenAgentCore 的覆盖关系。** 员工配置、会话与任务、文件与产物、技能、模型与凭据、定时执行和运维查询，在 e-Manager 都有对应的业务能力；组织审批、工具挂载、质量评审和交付验收也有专门接口。最大的执行能力差距是**通用服务端沙盒**及其环境模板、实例分配与容量观测。另有两项接入差异：e-Manager 使用自己的员工与任务 HTTP 契约，现有 OpenAI Agents SDK 客户端需要适配；模型可以按员工配置，执行循环由 Center 统一负责。OpenAgentCore 则可以选择 Codex、Claude Code 等 Agent 程序来驱动执行。[OpenAgentCore SDK 兼容范围](https://openagentcore.dev/zh/contracts/agents-api/) · [执行架构](https://openagentcore.dev/zh/docs/architecture)
+**与 OpenAgentCore 的覆盖关系。** 员工配置、会话与任务、文件与产物、技能、模型与凭据、定时执行和运维查询，在 e-Manager 都有对应的业务能力；组织审批、工具挂载、质量评审和交付验收也有专门接口。最大的执行能力差距是**通用服务端沙盒**及其环境模板、实例分配与容量观测。另有两项接入差异：e-Manager 使用自己的员工与任务 HTTP 契约，现有 OpenAI Agents SDK 客户端需要适配；用户可在桌面切换数字员工，管理员可为员工切换模型。底层执行由 Center 统一驱动；OpenAgentCore 还允许应用选择 Codex、Claude Code 等执行引擎。[OpenAgentCore SDK 兼容范围](https://openagentcore.dev/zh/contracts/agents-api/) · [执行架构](https://openagentcore.dev/zh/docs/architecture)
 
 本表对应公开仓源码。企业身份、业务凭据和外部系统需要按部署环境配置；安装包与源码的版本差异见[发行版本对应表](docs/release-versions.md)。
 
@@ -92,13 +92,14 @@ https://github.com/user-attachments/assets/98960b7e-163d-4559-9891-6ba46e070ee5
 | API 资源 | OpenAgentCore 的接口语义 | e-Manager 的接口或对象 | 差距判断（e-Manager） |
 | --- | --- | --- | --- |
 | **SDK / Authentication** | 项目 API Key 调用 `/v1`，面向固定版本 OpenAI Agents SDK | 企业用户会话调用 `/api`；外部系统按绑定调用 Webhook 或 `POST /api/triggers/capability-runs` | 🟢 已有用户和系统接入；🔴 现有 Agents SDK 客户端需适配 |
-| **Agents** | 创建、列举、读取、更新、删除 Agent 配置 | `/api/digital-employees` 提供员工目录；导入、职责、模型分配、生命周期和使用授权有独立接口 | 🟢 员工可配置、受审、授权和启停 |
+| **Agents · 切换数字员工** | 应用管理 Agent 配置，创建会话时选择使用哪位 Agent | Desktop 的「切换数字员工」可直接选择有使用权的员工，回到该员工自己的对话；API 用 `POST /api/digital-employees/{employeeId}/chat` 指定接单员工。[桌面选择器](desktop-channel-mvp/src/components/EmployeeSwitcherSheet.jsx) | 🟢 用户可换员工，调用方可按 ID 选员工；各员工沿用自己的 Skill 和工具权限 |
+| **Model Assignments · 选择模型** | 创建会话时配置模型，已有会话允许更新部分模型设置 | 有配置权限的人可通过 `GET/PUT /api/digital-employees/{employeeId}/model-assignments` 设置员工默认模型，也可为指定任务定义绑定模型。[模型分配接口](server/digital-employee-model-binding-routes.mjs) | 🟢 可以保留同一位员工并更换其模型配置 |
 | **Sessions** | 创建和管理执行会话，读取会话元数据及历史 | 员工 `chat` 接口承接对话；`conversations/{sessionId}/display-history` 按权限返回历史 | 🟢 多轮会话与历史读取；会话跟随员工及渠道身份 |
 | **Session Events** | 提交消息、取消或函数结果，实时订阅事件 | `runtime-tasks/{taskId}/events` 支持 JSON、SSE 与 `afterSeq` 游标；通过 `cancel` 取消任务 | 🟢 进度订阅、取消及断线续读（在事件保留期内） |
 | **Turns / Items** | 查询轮次和轮次内条目；部分原生 Item 类型可见 | Runtime Task 记录执行状态、工具活动、结果与回执；按任务 ID 查询 | 🟢 可追查一次任务的执行过程；任务与对方的 Turn/Item 并非一一对应 |
 | **Files / Artifacts** | Files 接收用户数据；Artifact 可列举、读取、下载和删除。通用 File 内容下载受限 | `desktop-material-intakes` 接收授权材料；任务 Artifact 提供元数据、内容下载和转存为可复用材料的接口 | 🟢 材料输入、产物下载与跨任务复用 |
 | **Skills / Skill Versions** | 对 Skill 和版本执行创建、查询、更新与内容读取等操作 | `system-imports/skill-manifests`、`skill-updates` 接收技能包与更新；经审核后挂载或分发 | 🟢 技能包、版本更新、审核、挂载与分发 |
-| **Tools / Harness** | 所选 Harness 驱动工具循环；可用函数、MCP 等工具，具体能力随 Harness 而变 | `/api/tool-assets` 登记工具及操作范围；共享 Runtime 选择已挂载能力，逐次校验参数和权限 | 🟢 模型绑定和受管工具执行；🔴 尚无供调用方按会话切换 Codex、Claude Code 等 Harness 的等价接口 |
+| **Tools / Harness · 选择执行引擎** | 可选择由 Codex、Claude Code 等 Harness 驱动模型和工具循环；工具能力随 Harness 而变 | Center 的共享 Runtime 驱动执行；通过 `/api/tool-assets` 登记工具并逐次核验操作权限 | 🟢 已有受管工具执行；🔴 未提供由外部调用方为会话指定 Codex 或 Claude Code 作为底层执行引擎的接口 |
 | **Vaults / Credentials** | 项目可创建命名 Vault，并管理其中的 Bearer 或 MCP OAuth 凭据 | `provider-credentials` 管模型凭据，`tool-credential-challenges` 处理当前用户的工具凭据请求 | 🟢 已有模型和工具凭据管理；🔴 尚无供应用创建、枚举的通用项目 Vault API |
 | **Environments / Templates / Environment Files** | 申请或挂载独立托管环境、管理模板、上传和列举环境文件；挂起与恢复取决于后端 | Desktop 沙盒可在授权工作区运行脚本；`/api/runtime-infrastructure` 登记和探测远程资源 | 🟢 已有本机隔离执行；🔴 尚无通用服务端沙盒实例、模板和按会话分配的 API |
 | **Automations / Invocations** | 管理计划并触发、查询单次调用 | `runtime-schedules` 可配置、激活、暂停、立即执行、急停和查询运行产物；个人规则由设备触发 | 🟢 定时触发、手动运行、运行历史与产物读取 |
