@@ -79,7 +79,14 @@ https://github.com/user-attachments/assets/98960b7e-163d-4559-9891-6ba46e070ee5
 | 运维与问题诊断 | 按员工追任务、按模型查 Token 与请求质量，区分失败、超时和失联，从异常候选查看问题档案 | `GET /api/ops/model-token-usage` · `GET /api/ops/incident-candidates` |
 | 设备、远程资源与桌面分发 | 登记并探测远程或集群资源，绑定给指定员工；Desktop 可以查询发行版本和下载相应安装包 | `GET /api/runtime-infrastructure` · `GET /api/desktop-releases/latest` |
 
-**与 OpenAgentCore 的覆盖关系。** 员工配置、会话与任务、文件与产物、技能、模型与凭据、定时执行和运维查询，在 e-Manager 都有对应的业务能力；组织审批、工具挂载、质量评审和交付验收也有专门接口。最大的执行能力差距是**通用服务端沙盒**及其环境模板、实例分配与容量观测。另有两项接入差异：e-Manager 使用自己的员工与任务 HTTP 契约，现有 OpenAI Agents SDK 客户端需要适配；用户可在桌面切换数字员工，管理员可为员工切换模型。底层执行由 Center 统一驱动；OpenAgentCore 还允许应用选择 Codex、Claude Code 等执行引擎。[OpenAgentCore SDK 兼容范围](https://openagentcore.dev/zh/contracts/agents-api/) · [执行架构](https://openagentcore.dev/zh/docs/architecture)
+### 与 OpenAgentCore 的覆盖关系
+
+- 🟢 **任务执行**　员工配置、会话与任务、文件与产物、Skill、模型与凭据、定时执行和运维查询都有对应 API。
+- 🟢 **企业治理**　组织审批、工具挂载、质量评审和交付验收都有专门接口。
+- 🟢 **切换员工和模型**　用户在桌面选择数字员工，API 通过 `employeeId` 指定员工。管理员可为同一员工更换模型。
+- 🔴 **服务端沙盒**　已有 Desktop 本地沙盒，尚缺通用服务端沙盒、环境模板、实例分配和容量观测。
+- 🔴 **SDK 直连**　e-Manager 使用自己的员工与任务 HTTP 接口，现有 OpenAI Agents SDK 客户端需要适配。[SDK 兼容范围](https://openagentcore.dev/zh/contracts/agents-api/)
+- 🔴 **按会话选择执行引擎**　e-Manager 由 Center 统一驱动执行。OpenAgentCore 允许应用选择 Codex、Claude Code 等 Harness。[执行架构](https://openagentcore.dev/zh/docs/architecture)
 
 本表对应公开仓源码。企业身份、业务凭据和外部系统需要按部署环境配置；安装包与源码的版本差异见[发行版本对应表](docs/release-versions.md)。
 
