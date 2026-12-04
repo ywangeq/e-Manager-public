@@ -2,7 +2,7 @@
 
 **e-Manager 是一套企业数字员工平台。** 给岗位配好模型、Skill 和可以调用的业务 API，就能从飞书、桌面或业务系统把工作交给它。每项工作都有任务记录：谁发起、哪个员工接手、交付了什么文件、模型用了多少 Token，都能按任务追查。
 
-[看七项功能对比](#e-manager-和-openagentcore-能做什么) · [看监控界面](#从员工的工作量查到模型用量) · [看 5 分钟演示](#产品演示) · [本地安装](#安装与二次开发) · [试用文本摘要 Skill 示例](examples/README.md)
+[查平台 API](#e-manager-的-api-能做什么) · [看七项功能对比](#e-manager-和-openagentcore-能做什么) · [看监控界面](#从员工的工作量查到模型用量) · [看 5 分钟演示](#产品演示) · [本地安装](#安装与二次开发) · [试用文本摘要 Skill 示例](examples/README.md)
 
 - **把做法留给团队。** 比如把“从材料中提取结论、待办和负责人”做成一个摘要 Skill。审核后，多个岗位都能挂载同一版本，交付格式也有了共同依据。
 - **用自己的模型，接已有的系统。** Center 可以本地运行。按需配置模型供应商，把业务 API 注册成工具。员工执行每次操作时，仍要满足工具的授权条件和当前用户在目标系统中的权限。
@@ -58,6 +58,30 @@ pnpm start
 https://github.com/user-attachments/assets/98960b7e-163d-4559-9891-6ba46e070ee5
 
 演示展示管理中心、个人驾驶舱、系统连接、运维监控与 Group 协作；新增 beta.96 的飞书连接、个人自动化、登录状态、任务恢复和模型请求监控片段。影片中的员工、账号、任务和数据为合成演示；流程关系以示意形式呈现，语音唤醒属于未来概念。实际可用能力以交付版本与部署配置为准。
+
+## e-Manager 的 API 能做什么
+
+以材料初审为例，管理员可以先导入员工和 Skill，绑定模型及允许使用的业务工具；业务系统通过 Webhook 交办任务，员工收材料、调用工具、交付报告；负责人可以验收结果，把出错的样本送入评审。下面按一项工作从配置到交付的顺序列出 **Center 已实现的接口**。示例里的 `{employeeId}` 等字段由调用方替换。管理、用户和系统对系统接口各有自己的身份与权限要求。
+
+| 能力 | 能通过接口完成什么 | 代表接口 |
+| --- | --- | --- |
+| 组织身份与使用权 | 查当前用户、部门和人员，申请某位员工的使用权，批准或驳回申请 | `GET /api/me` · `POST /api/digital-employee-access-requests` |
+| 员工配置与生命周期 | 导入员工包，配置职责、归属部门、模型和运行参数，检查启用条件并调整生命周期状态 | `POST /api/system-imports/external-digital-employees` · `PUT /api/digital-employees/{employeeId}/lifecycle` |
+| Skill 导入、审核与分发 | 提交技能包或更新，跟踪导入作业，审核版本，申请挂载到员工或分发给业务系统 | `POST /api/system-imports/skill-manifests` · `POST /api/control-plane/skill-mount-requests` |
+| 子系统与业务工具 | 登记子系统、握手确认接入、查询可申请能力；把业务 OpenAPI 提交为工具草案，经审核发布，按操作检查调用权限 | `POST /api/control-plane/subsystems` · `POST /api/tool-assets` · `POST /api/control-plane/invocation-checks` |
+| 模型、凭据与 Worker | 配置模型供应商连接、路由和凭据，给员工分配模型，配置执行 Worker 的并发和队列 | `GET /api/model-provider-connections` · `PUT /api/system-workers/{workerId}` |
+| 聊天、飞书与外部事件 | 给指定员工发消息，按员工注册飞书渠道；业务系统可通过已绑定的 Webhook 或受控能力接口提交任务 | `POST /api/digital-employees/{employeeId}/chat` · `POST /api/triggers/webhooks/{bindingId}` |
+| 企业定时与自动化 | 配置执行时间和时区，启用、暂停、立即运行或紧急停止计划；查询某次运行与交付物。个人本机规则由设备触发 | `GET /api/digital-employees/{employeeId}/runtime-schedules` · `POST /api/digital-employees/{employeeId}/runtime-schedules/{scheduleId}/run-now` |
+| 会话、队列与人工介入 | 查看会话历史和自己的任务，调整排队顺序，读取任务事件、取消执行、提交反馈；遇到参数或授权请求时可继续交互 | `GET /api/me/runtime-tasks` · `PATCH /api/me/runtime-tasks/queue` |
+| 材料、工作区与交付 | 提交桌面授权材料，读取最终结果，下载指定产物，也能将产物保存为后续任务可用的材料 | `POST /api/digital-employees/{employeeId}/desktop-material-intakes` · `GET /api/digital-employees/{employeeId}/runtime-tasks/{taskId}/artifacts/{artifactId}/content` |
+| 多员工协作与验收 | 创建团队目标、采用分工计划，让员工咨询同伴、提交交付物；负责人可以接受或驳回指定版本的交付 | `POST /api/group-studio/goals` · `POST /api/group-studio/runs/{runId}/acceptance` |
+| 质量评审与回归 | 回传质量事件，记录归因和整改；审核员工或 Skill，将脱敏样本纳入测评集或暂缓收录 | `POST /api/control-plane/quality-events` · `POST /api/quality-reviews/evaluation-dataset` |
+| 运维与问题诊断 | 按员工追任务、按模型查 Token 与请求质量，区分失败、超时和失联，从异常候选查看问题档案 | `GET /api/ops/model-token-usage` · `GET /api/ops/incident-candidates` |
+| 设备、远程资源与桌面分发 | 登记并探测远程或集群资源，绑定给指定员工；Desktop 可以查询发行版本和下载相应安装包 | `GET /api/runtime-infrastructure` · `GET /api/desktop-releases/latest` |
+
+**与 OpenAgentCore 的覆盖关系。** 员工配置、会话与任务、文件与产物、技能、模型与凭据、定时执行和运维查询，在 e-Manager 都有对应的业务能力；组织审批、工具挂载、质量评审和交付验收也有专门接口。最大的执行能力差距是**通用服务端沙盒**及其环境模板、实例分配与容量观测。另有两项接入差异：e-Manager 使用自己的员工与任务 HTTP 契约，现有 OpenAI Agents SDK 客户端需要适配；模型可以按员工配置，执行循环由 Center 统一负责。OpenAgentCore 则可以选择 Codex、Claude Code 等 Agent 程序来驱动执行。[OpenAgentCore SDK 兼容范围](https://openagentcore.dev/zh/contracts/agents-api/) · [执行架构](https://openagentcore.dev/zh/docs/architecture)
+
+本表对应公开仓源码。企业身份、业务凭据和外部系统需要按部署环境配置；安装包与源码的版本差异见[发行版本对应表](docs/release-versions.md)。
 
 ## e-Manager 和 OpenAgentCore 能做什么
 
