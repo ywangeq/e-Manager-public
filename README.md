@@ -2,7 +2,7 @@
 
 **e-Manager 是一套企业数字员工平台。** 给岗位配好模型、Skill 和可以调用的业务 API，就能从飞书、桌面或业务系统把工作交给它。每项工作都有任务记录：谁发起、哪个员工接手、交付了什么文件、模型用了多少 Token，都能按任务追查。
 
-[查平台 API](#e-manager-的-api-能做什么) · [看七项功能对比](#e-manager-和-openagentcore-能做什么) · [看监控界面](#从员工的工作量查到模型用量) · [看 5 分钟演示](#产品演示) · [本地安装](#安装与二次开发) · [试用文本摘要 Skill 示例](examples/README.md)
+[查平台 API](#e-manager-的-api-能做什么) · [看 API 资源与红绿差距对照](#e-manager-和-openagentcore-能做什么) · [看监控界面](#从员工的工作量查到模型用量) · [看 5 分钟演示](#产品演示) · [本地安装](#安装与二次开发) · [试用文本摘要 Skill 示例](examples/README.md)
 
 - **把做法留给团队。** 比如把“从材料中提取结论、待办和负责人”做成一个摘要 Skill。审核后，多个岗位都能挂载同一版本，交付格式也有了共同依据。
 - **用自己的模型，接已有的系统。** Center 可以本地运行。按需配置模型供应商，把业务 API 注册成工具。员工执行每次操作时，仍要满足工具的授权条件和当前用户在目标系统中的权限。
@@ -85,15 +85,37 @@ https://github.com/user-attachments/assets/98960b7e-163d-4559-9891-6ba46e070ee5
 
 ## e-Manager 和 OpenAgentCore 能做什么
 
-| 能力 | OpenAgentCore | e-Manager | 差距判断 |
+以 OpenAgentCore 的 API 资源为索引。🟢 **已覆盖**表示 e-Manager 能完成标注的操作；🔴 **有缺口**表示仍缺少标注的接口或执行能力。颜色只评价该项操作。SDK 协议兼容性单列在第一行，Session、Turn 和 Runtime Task 各有自己的生命周期。[OpenAgentCore 资源与兼容范围](https://openagentcore.dev/zh/contracts/agents-api/)
+
+### Agents API 资源对照
+
+| API 资源 | OpenAgentCore 的接口语义 | e-Manager 的接口或对象 | 差距判断（e-Manager） |
 | --- | --- | --- | --- |
-| **外部应用调 Agent** | 应用拿项目密钥，通过固定版本的 OpenAI Agents SDK 创建 Agent、开会话、发消息、订阅事件 | 可以给指定员工发任务，也可以用 Webhook 或已绑定的能力接口从业务系统触发 | OpenAgentCore 更适合已有 SDK 客户端。接入 e-Manager 时，开发者还要明确由哪位员工接单、允许调用哪项业务能力。[SDK 兼容清单](https://openagentcore.dev/zh/contracts/agents-api/) · [e-Manager 外部调用入口](server/trigger-capability-run-routes.mjs) |
-| **会话、任务、文件** | 可查会话、执行轮次和事件，取消执行，取回 Artifact | 可查队列和事件、取消任务、读结果、提交反馈；交付文件可下载，也可作为后续任务的输入 | 从交办到取件，两边都能走通。e-Manager 可以沿用现有任务和产物接口来简化第三方接入。[任务与产物接口](server/digital-employee-chat-routes.mjs) |
-| **执行环境和容量** | 能分配托管环境、使用环境模板、监控执行节点；是否能挂起和恢复取决于后端 | 能在绑定的 Desktop 沙盒中处理本机授权材料，也能登记远程和集群资源；**通用服务端沙盒尚未实现** | 用户关机后还要跑脚本，OpenAgentCore 的托管模式有优势。e-Manager 的纯服务端工具可以继续工作，依赖 Desktop 的脚本要等设备在线。[托管后端](https://openagentcore.dev/zh/docs/getting-started/sandbox-backends) · [Desktop 沙盒工具](server/agent-runtime/managed-sandbox-exec-tool-executor.mjs) |
-| **模型、工具与凭据** | 可以换 Codex、Claude Code 等 Agent 程序，配模型、函数或 MCP 工具，用 Vault 管凭据；由所选程序决定下一步调用 | Center 给员工绑定模型和工具，按任务装配已挂载的 Skill，每次调用再核对动作、权限和写回范围 | OpenAgentCore 方便切换 Agent 程序；e-Manager 方便企业管住具体操作。例如同一名员工可以查业务记录，修改记录还要通过目标系统的权限检查。[OpenAgentCore 架构](https://openagentcore.dev/zh/docs/architecture) |
-| **组织、员工与技能治理** | 以项目、密钥、Agent 和 Skill 版本组织资源，业务审批由接入应用负责 | 支持企业身份与部门、员工使用申请、技能包导入、预审、质量评审、挂载与分发 | 企业要查“谁能用这位员工、谁批准了这项技能、当前挂载哪个版本”，e-Manager 已有对应的管理流程。企业身份和业务权限需与部署环境对接 |
-| **渠道、定时与多员工协作** | Automation 可定时创建会话或给已有会话发指令，也能查询部分子 Agent 工作记录 | 飞书、Desktop、Webhook 和企业定时可发起工作；Group Studio 支持具名员工分工、咨询、追问和交付。个人本机定时由设备触发 | OpenAgentCore 方便开发者把定时调用嵌进应用；e-Manager 方便业务团队把任务交给具体岗位，再跟进多人协作的结果。[Automations](https://openagentcore.dev/zh/contracts/agents-api/automations) · [Group Studio 接口](server/group-studio-routes.mjs) |
-| **运维监控** | 能看执行槽位、排队等待、沙盒状态、节点 CPU 和内存 | 能按员工、模型供应商和模型查 Token、请求耗时及失败样本，从员工活动点进具体任务；未上报的用量和真实零值分开展示 | 要查“哪台机器满了”，OpenAgentCore 的数据更全；要查“哪位员工的哪项工作失败、用了多少模型资源”，e-Manager 可以沿任务追查。沙盒实例的分配、运行与回收仍需补观测。[节点与沙盒监控](https://openagentcore.dev/zh/docs/web/) · [e-Manager 运维接口](server/ops-usage-routes.mjs) |
+| **SDK / Authentication** | 项目 API Key 调用 `/v1`，面向固定版本 OpenAI Agents SDK | 企业用户会话调用 `/api`；外部系统按绑定调用 Webhook 或 `POST /api/triggers/capability-runs` | 🟢 已有用户和系统接入；🔴 现有 Agents SDK 客户端需适配 |
+| **Agents** | 创建、列举、读取、更新、删除 Agent 配置 | `/api/digital-employees` 提供员工目录；导入、职责、模型分配、生命周期和使用授权有独立接口 | 🟢 员工可配置、受审、授权和启停 |
+| **Sessions** | 创建和管理执行会话，读取会话元数据及历史 | 员工 `chat` 接口承接对话；`conversations/{sessionId}/display-history` 按权限返回历史 | 🟢 多轮会话与历史读取；会话跟随员工及渠道身份 |
+| **Session Events** | 提交消息、取消或函数结果，实时订阅事件 | `runtime-tasks/{taskId}/events` 支持 JSON、SSE 与 `afterSeq` 游标；通过 `cancel` 取消任务 | 🟢 进度订阅、取消及断线续读（在事件保留期内） |
+| **Turns / Items** | 查询轮次和轮次内条目；部分原生 Item 类型可见 | Runtime Task 记录执行状态、工具活动、结果与回执；按任务 ID 查询 | 🟢 可追查一次任务的执行过程；任务与对方的 Turn/Item 并非一一对应 |
+| **Files / Artifacts** | Files 接收用户数据；Artifact 可列举、读取、下载和删除。通用 File 内容下载受限 | `desktop-material-intakes` 接收授权材料；任务 Artifact 提供元数据、内容下载和转存为可复用材料的接口 | 🟢 材料输入、产物下载与跨任务复用 |
+| **Skills / Skill Versions** | 对 Skill 和版本执行创建、查询、更新与内容读取等操作 | `system-imports/skill-manifests`、`skill-updates` 接收技能包与更新；经审核后挂载或分发 | 🟢 技能包、版本更新、审核、挂载与分发 |
+| **Tools / Harness** | 所选 Harness 驱动工具循环；可用函数、MCP 等工具，具体能力随 Harness 而变 | `/api/tool-assets` 登记工具及操作范围；共享 Runtime 选择已挂载能力，逐次校验参数和权限 | 🟢 模型绑定和受管工具执行；🔴 尚无供调用方按会话切换 Codex、Claude Code 等 Harness 的等价接口 |
+| **Vaults / Credentials** | 项目可创建命名 Vault，并管理其中的 Bearer 或 MCP OAuth 凭据 | `provider-credentials` 管模型凭据，`tool-credential-challenges` 处理当前用户的工具凭据请求 | 🟢 已有模型和工具凭据管理；🔴 尚无供应用创建、枚举的通用项目 Vault API |
+| **Environments / Templates / Environment Files** | 申请或挂载独立托管环境、管理模板、上传和列举环境文件；挂起与恢复取决于后端 | Desktop 沙盒可在授权工作区运行脚本；`/api/runtime-infrastructure` 登记和探测远程资源 | 🟢 已有本机隔离执行；🔴 尚无通用服务端沙盒实例、模板和按会话分配的 API |
+| **Automations / Invocations** | 管理计划并触发、查询单次调用 | `runtime-schedules` 可配置、激活、暂停、立即执行、急停和查询运行产物；个人规则由设备触发 | 🟢 定时触发、手动运行、运行历史与产物读取 |
+| **Subagents** | 只读查询子 Agent 的 Turns 和 Items，公开接口对子级实时进度有限制 | Group Studio 提供目标、分工计划、员工咨询、等待与交付验收；协作记录归属具体员工和任务 | 🟢 分工、咨询和验收有对应能力；Group Run 与子 Agent 执行树的对象结构不同 |
+| **Session Traces** | 固定版本的公开 traces 列表返回 `unsupported_operation` | Runtime 按任务提供工具活动、模型用量、安全回执和诊断记录 | 🟢 可追查任务证据；此处覆盖的是脱敏活动与回执 |
+
+### 管理与机器接口
+
+OpenAgentCore 将管理员接口放在 `/core/v1`，节点与 Runtime 的机器接口放在 `/api/v1`。这些接口和面向业务应用的 Agents API 使用不同凭据。[命名空间说明](https://openagentcore.dev/zh/docs/api/) · [运维能力](https://openagentcore.dev/zh/docs/web/)
+
+| 能力 | OpenAgentCore | e-Manager | 差距判断（e-Manager） |
+| --- | --- | --- | --- |
+| **Runtime Metrics / Sandbox Nodes** | 节点、执行槽位、等待分配、沙盒状态、CPU 与内存 | `/api/ops/model-token-usage`、`model-request-quality`、`incident-candidates` 支持从员工定位到任务或请求 | 🟢 员工、任务与模型可观测；🔴 缺托管沙盒实例生命周期及节点容量观测 |
+| **Machine Connections** | 节点和 Runtime daemon 注册、鉴权并连回 Core | Desktop 设备会话与绑定任务关联，通过 `sandbox-dispatch/claim` 领取已授权操作，返回执行结果 | 🟢 设备绑定与受管派发；🔴 尚无托管计算节点注册后加入通用沙盒池的链路 |
+| **组织、分发与质量治理** | 以项目和密钥划分调用范围，业务审核与质量规则由接入应用负责 | `/api/control-plane`、`/api/quality-reviews` 和 Group 验收接口贯通部门授权、工具绑定、技能审核、交付验收与质量回流 | 🟢 企业岗位、行为授权和质量评审已有专门接口 |
+
+实现参见[会话与任务](server/digital-employee-chat-routes.mjs)、[工具资产](server/tool-registry/tool-asset-routes.mjs)、[桌面沙盒](server/agent-runtime/managed-sandbox-exec-tool-executor.mjs)、[定时执行](server/digital-employee-schedule-routes.mjs)、[协作](server/group-studio-routes.mjs)和[运维诊断](server/ops-incident-routes.mjs)。
 
 **值得借鉴的三项能力。** 对第三方，把提交任务、续查进度和取回文件整理成一份 SDK 风格的调用示例。对无人值守任务，用“关掉电脑后仍能收到报告”验证服务端沙盒。对运维，把设备等待、算力分配和实际执行分别计时，让慢任务有据可查。
 
