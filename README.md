@@ -1,8 +1,8 @@
 # e-Manager · 企业数字员工管理平台
 
-**把团队的工作流程做成数字员工。** 给每个岗位配好技能、模型和可以使用的业务工具。团队成员可以在桌面或飞书交办任务，也可以让业务事件和定时计划发起工作。管理员在同一个工作台看交付、查失败、核对模型用量。
+**e-Manager 是一套企业数字员工平台。** 给岗位配好模型、Skill 和可以调用的业务 API，就能从飞书、桌面或业务系统把工作交给它。每项工作都有任务记录：谁发起、哪个员工接手、交付了什么文件、模型用了多少 Token，都能按任务追查。
 
-[看监控界面](#从员工的工作量查到模型用量) · [看 5 分钟演示](#产品演示) · [本地安装](#安装与二次开发) · [试用文本摘要 Skill 示例](examples/README.md)
+[看七项功能对比](#e-manager-和-openagentcore-能做什么) · [看监控界面](#从员工的工作量查到模型用量) · [看 5 分钟演示](#产品演示) · [本地安装](#安装与二次开发) · [试用文本摘要 Skill 示例](examples/README.md)
 
 - **把做法留给团队。** 比如把“从材料中提取结论、待办和负责人”做成一个摘要 Skill。审核后，多个岗位都能挂载同一版本，交付格式也有了共同依据。
 - **用自己的模型，接已有的系统。** Center 可以本地运行。按需配置模型供应商，把业务 API 注册成工具。员工执行每次操作时，仍要满足工具的授权条件和当前用户在目标系统中的权限。
@@ -58,6 +58,20 @@ pnpm start
 https://github.com/user-attachments/assets/98960b7e-163d-4559-9891-6ba46e070ee5
 
 演示展示管理中心、个人驾驶舱、系统连接、运维监控与 Group 协作；新增 beta.96 的飞书连接、个人自动化、登录状态、任务恢复和模型请求监控片段。影片中的员工、账号、任务和数据为合成演示；流程关系以示意形式呈现，语音唤醒属于未来概念。实际可用能力以交付版本与部署配置为准。
+
+## e-Manager 和 OpenAgentCore 能做什么
+
+| 能力 | OpenAgentCore | e-Manager | 差距判断 |
+| --- | --- | --- | --- |
+| **外部应用调 Agent** | 应用拿项目密钥，通过固定版本的 OpenAI Agents SDK 创建 Agent、开会话、发消息、订阅事件 | 可以给指定员工发任务，也可以用 Webhook 或已绑定的能力接口从业务系统触发 | OpenAgentCore 更适合已有 SDK 客户端。接入 e-Manager 时，开发者还要明确由哪位员工接单、允许调用哪项业务能力。[SDK 兼容清单](https://openagentcore.dev/zh/contracts/agents-api/) · [e-Manager 外部调用入口](server/trigger-capability-run-routes.mjs) |
+| **会话、任务、文件** | 可查会话、执行轮次和事件，取消执行，取回 Artifact | 可查队列和事件、取消任务、读结果、提交反馈；交付文件可下载，也可作为后续任务的输入 | 从交办到取件，两边都能走通。e-Manager 可以沿用现有任务和产物接口来简化第三方接入。[任务与产物接口](server/digital-employee-chat-routes.mjs) |
+| **执行环境和容量** | 能分配托管环境、使用环境模板、监控执行节点；是否能挂起和恢复取决于后端 | 能在绑定的 Desktop 沙盒中处理本机授权材料，也能登记远程和集群资源；**通用服务端沙盒尚未实现** | 用户关机后还要跑脚本，OpenAgentCore 的托管模式有优势。e-Manager 的纯服务端工具可以继续工作，依赖 Desktop 的脚本要等设备在线。[托管后端](https://openagentcore.dev/zh/docs/getting-started/sandbox-backends) · [Desktop 沙盒工具](server/agent-runtime/managed-sandbox-exec-tool-executor.mjs) |
+| **模型、工具与凭据** | 可以换 Codex、Claude Code 等 Agent 程序，配模型、函数或 MCP 工具，用 Vault 管凭据；由所选程序决定下一步调用 | Center 给员工绑定模型和工具，按任务装配已挂载的 Skill，每次调用再核对动作、权限和写回范围 | OpenAgentCore 方便切换 Agent 程序；e-Manager 方便企业管住具体操作。例如同一名员工可以查业务记录，修改记录还要通过目标系统的权限检查。[OpenAgentCore 架构](https://openagentcore.dev/zh/docs/architecture) |
+| **组织、员工与技能治理** | 以项目、密钥、Agent 和 Skill 版本组织资源，业务审批由接入应用负责 | 支持企业身份与部门、员工使用申请、技能包导入、预审、质量评审、挂载与分发 | 企业要查“谁能用这位员工、谁批准了这项技能、当前挂载哪个版本”，e-Manager 已有对应的管理流程。企业身份和业务权限需与部署环境对接 |
+| **渠道、定时与多员工协作** | Automation 可定时创建会话或给已有会话发指令，也能查询部分子 Agent 工作记录 | 飞书、Desktop、Webhook 和企业定时可发起工作；Group Studio 支持具名员工分工、咨询、追问和交付。个人本机定时由设备触发 | OpenAgentCore 方便开发者把定时调用嵌进应用；e-Manager 方便业务团队把任务交给具体岗位，再跟进多人协作的结果。[Automations](https://openagentcore.dev/zh/contracts/agents-api/automations) · [Group Studio 接口](server/group-studio-routes.mjs) |
+| **运维监控** | 能看执行槽位、排队等待、沙盒状态、节点 CPU 和内存 | 能按员工、模型供应商和模型查 Token、请求耗时及失败样本，从员工活动点进具体任务；未上报的用量和真实零值分开展示 | 要查“哪台机器满了”，OpenAgentCore 的数据更全；要查“哪位员工的哪项工作失败、用了多少模型资源”，e-Manager 可以沿任务追查。沙盒实例的分配、运行与回收仍需补观测。[节点与沙盒监控](https://openagentcore.dev/zh/docs/web/) · [e-Manager 运维接口](server/ops-usage-routes.mjs) |
+
+**值得借鉴的三项能力。** 对第三方，把提交任务、续查进度和取回文件整理成一份 SDK 风格的调用示例。对无人值守任务，用“关掉电脑后仍能收到报告”验证服务端沙盒。对运维，把设备等待、算力分配和实际执行分别计时，让慢任务有据可查。
 
 ## 各模块能为企业做什么
 
